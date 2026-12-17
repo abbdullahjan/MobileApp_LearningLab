@@ -1,0 +1,787 @@
+import 'package:flutter/material.dart';
+
+import '../../core/constants/mock_data.dart';
+import '../../core/models/message.dart';
+import '../../core/theme/app_colors.dart';
+import '../file_selection/file_selection_screen.dart';
+
+/// Individual conversation screen — displays file bubbles between this device
+/// and a single contact. Tapping the attachment button opens the attachment
+/// category sheet, which leads to file selection.
+class ConversationScreen extends StatefulWidget {
+  final String contactName;
+  final String contactInitials;
+  final bool isNearby;
+
+  const ConversationScreen({
+    super.key,
+    required this.contactName,
+    required this.contactInitials,
+    required this.isNearby,
+  });
+
+  @override
+  State<ConversationScreen> createState() => _ConversationScreenState();
+}
+
+class _ConversationScreenState extends State<ConversationScreen> {
+  // Start with the mock messages; new sends are appended here.
+  late final List<Message> _messages;
+  int _nextId = 100;
+
+  @override
+  void initState() {
+    super.initState();
+    _messages = List.of(MockData.ahmedMessages);
+  }
+
+  // Called when the user confirms file selection and returns files to send.
+  void _addOutgoingMessages(List<Message> sent) {
+    setState(() => _messages.addAll(sent));
+  }
+
+  Future<void> _openAttachmentSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => _AttachmentSheet(
+        onCategorySelected: (category) {
+          Navigator.of(ctx).pop();
+          _openFileSelection(category);
+        },
+      ),
+    );
+  }
+
+  Future<void> _openFileSelection(String category) async {
+    final sent = await Navigator.of(context).push<List<Message>>(
+      MaterialPageRoute(
+        builder: (_) => FileSelectionScreen(initialCategory: category),
+      ),
+    );
+    if (sent != null && sent.isNotEmpty) {
+      // Assign fresh IDs so they don't collide with mock data.
+      final stamped = sent.map((m) {
+        _nextId++;
+        return Message(
+          id: 'new$_nextId',
+          isOutgoing: true,
+          fileName: m.fileName,
+          fileSize: m.fileSize,
+          fileExt: m.fileExt,
+          time: _nowTime(),
+          status: TransferStatus.sending,
+          progress: 0.0,
+        );
+      }).toList();
+      _addOutgoingMessages(stamped);
+    }
+  }
+
+  String _nowTime() {
+    final now = DateTime.now();
+    final h = now.hour.toString().padLeft(2, '0');
+    final m = now.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final mutedColor = AppColors.graphite == colorScheme.onSurface
+        ? AppColors.graphite.withValues(alpha: 0.5)
+        : AppColors.platinum.withValues(alpha: 0.6);
+
+    return Scaffold(
+      backgroundColor: colorScheme.surface,
+      body: SafeArea(
+        child: Column(
+          children: [
+            // ── Chat header ──────────────────────────────────────────────
+            _ChatHeader(
+              name: widget.contactName,
+              initials: widget.contactInitials,
+              isNearby: widget.isNearby,
+              mutedColor: mutedColor,
+            ),
+
+            // ── Message history ──────────────────────────────────────────
+            Expanded(
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 15,
+                  vertical: 17,
+                ),
+                itemCount: _messages.length + 1, // +1 for date pill
+                separatorBuilder: (context, index) => const SizedBox(height: 15),
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return _DatePill(
+                      label: 'Today',
+                      mutedColor: mutedColor,
+                    );
+                  }
+                  final msg = _messages[index - 1];
+                  return _BubbleLine(
+                    message: msg,
+                    mutedColor: mutedColor,
+                    onRetry: () => setState(() {
+                      final i = _messages.indexOf(msg);
+                      _messages[i] = msg.copyWith(
+                        status: TransferStatus.sending,
+                        progress: 0.0,
+                      );
+                    }),
+                  );
+                },
+              ),
+            ),
+
+            // ── Composer ─────────────────────────────────────────────────
+            Container(
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(
+                    color: colorScheme.outlineVariant,
+                    width: 0.8,
+                  ),
+                ),
+              ),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 10,
+              ),
+              child: Row(
+                children: [
+                  // Attach button
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: _openAttachmentSheet,
+                      child: Container(
+                        height: 49,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        decoration: BoxDecoration(
+                          color: colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(15),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.attach_file,
+                              size: 22,
+                              color: mutedColor,
+                            ),
+                            const SizedBox(width: 12),
+                            Text(
+                              'Select files',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: mutedColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  // Send button
+                  Container(
+                    width: 49,
+                    height: 49,
+                    decoration: BoxDecoration(
+                      color: colorScheme.primary,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Icon(
+                      Icons.send,
+                      size: 22,
+                      color: colorScheme.onPrimary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Chat header ────────────────────────────────────────────────────────────────
+
+class _ChatHeader extends StatelessWidget {
+  final String name;
+  final String initials;
+  final bool isNearby;
+  final Color mutedColor;
+
+  const _ChatHeader({
+    required this.name,
+    required this.initials,
+    required this.isNearby,
+    required this.mutedColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(15, 11, 15, 14),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: colorScheme.outlineVariant,
+            width: 0.8,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          // Back button
+          SizedBox(
+            width: 34,
+            height: 36,
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              icon: Icon(
+                Icons.chevron_left,
+                color: colorScheme.onSurface,
+              ),
+              onPressed: () => Navigator.of(context).maybePop(),
+              tooltip: 'Back',
+            ),
+          ),
+          const SizedBox(width: 9),
+
+          // Avatar
+          SizedBox(
+            width: 43,
+            height: 43,
+            child: Stack(
+              children: [
+                Container(
+                  width: 43,
+                  height: 43,
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerHighest,
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    initials,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                if (isNearby)
+                  Positioned(
+                    right: 0,
+                    bottom: 1,
+                    child: Container(
+                      width: 11,
+                      height: 11,
+                      decoration: BoxDecoration(
+                        color: colorScheme.primary,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: colorScheme.surface,
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 9),
+
+          // Name + status
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.wifi,
+                      size: 14,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      isNearby
+                          ? 'Connected · Same Wi-Fi'
+                          : 'Not on same network',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          // Options
+          SizedBox(
+            width: 34,
+            height: 36,
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              icon: Icon(Icons.more_vert, color: colorScheme.onSurface),
+              onPressed: () {},
+              tooltip: 'Conversation options',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Date pill ──────────────────────────────────────────────────────────────────
+
+class _DatePill extends StatelessWidget {
+  final String label;
+  final Color mutedColor;
+
+  const _DatePill({required this.label, required this.mutedColor});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Align(
+      alignment: Alignment.center,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 5),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(fontSize: 11, color: mutedColor),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Bubble line ────────────────────────────────────────────────────────────────
+
+class _BubbleLine extends StatelessWidget {
+  final Message message;
+  final Color mutedColor;
+  final VoidCallback onRetry;
+
+  const _BubbleLine({
+    required this.message,
+    required this.mutedColor,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (message.isOutgoing) {
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          // Forward icon placeholder (left of outgoing bubble)
+          if (message.status == TransferStatus.delivered)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Icon(
+                Icons.reply,
+                size: 21,
+                color: mutedColor,
+              ),
+            ),
+          _FileBubble(message: message, mutedColor: mutedColor, onRetry: onRetry),
+        ],
+      );
+    }
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.start,
+      children: [
+        _FileBubble(message: message, mutedColor: mutedColor, onRetry: onRetry),
+      ],
+    );
+  }
+}
+
+// ── File bubble ────────────────────────────────────────────────────────────────
+
+class _FileBubble extends StatelessWidget {
+  final Message message;
+  final Color mutedColor;
+  final VoidCallback onRetry;
+
+  const _FileBubble({
+    required this.message,
+    required this.mutedColor,
+    required this.onRetry,
+  });
+
+  String get _statusText {
+    switch (message.status) {
+      case TransferStatus.readyToReceive:
+        return 'Ready to receive';
+      case TransferStatus.received:
+        return 'Received';
+      case TransferStatus.sending:
+        final pct = (message.progress * 100).toStringAsFixed(0);
+        return 'Sending · $pct%';
+      case TransferStatus.delivered:
+        return 'Delivered';
+      case TransferStatus.failed:
+        return 'Failed · Retry';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isOut = message.isOutgoing;
+
+    // Bubble colors: outgoing = tinted accent, incoming = surface container
+    final bubbleColor = isOut
+        ? colorScheme.primaryContainer
+        : colorScheme.surfaceContainerHighest;
+    final onBubble = isOut
+        ? colorScheme.onPrimaryContainer
+        : colorScheme.onSurface;
+
+    // Orange-ish file icon color
+    final fileIconColor = colorScheme.secondary;
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 285),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: bubbleColor,
+          borderRadius: BorderRadius.only(
+            topLeft: isOut ? const Radius.circular(15) : const Radius.circular(4),
+            topRight: isOut ? const Radius.circular(4) : const Radius.circular(15),
+            bottomLeft: const Radius.circular(15),
+            bottomRight: const Radius.circular(15),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // File content row
+            Row(
+              children: [
+                // File icon
+                Container(
+                  width: 42,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.insert_drive_file_outlined,
+                        size: 19,
+                        color: fileIconColor,
+                      ),
+                      Text(
+                        message.fileExt,
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.bold,
+                          color: fileIconColor,
+                          letterSpacing: 0.25,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+
+                // File name + size
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        message.fileName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: onBubble,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        '${message.fileSize} · ${message.fileExt}',
+                        style: TextStyle(fontSize: 11, color: mutedColor),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Action icon
+                _ActionIcon(
+                  message: message,
+                  mutedColor: mutedColor,
+                  onRetry: onRetry,
+                ),
+              ],
+            ),
+
+            // Progress bar (only while sending)
+            if (message.status == TransferStatus.sending) ...[
+              const SizedBox(height: 13),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: LinearProgressIndicator(
+                  value: message.progress,
+                  minHeight: 5,
+                  backgroundColor: colorScheme.outlineVariant,
+                  valueColor:
+                      AlwaysStoppedAnimation<Color>(colorScheme.primary),
+                ),
+              ),
+            ],
+
+            // Bubble footer
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  _statusText,
+                  style: TextStyle(fontSize: 10, color: mutedColor),
+                ),
+                Row(
+                  children: [
+                    Text(
+                      message.time,
+                      style: TextStyle(fontSize: 10, color: mutedColor),
+                    ),
+                    if (message.status == TransferStatus.delivered) ...[
+                      const SizedBox(width: 5),
+                      Icon(
+                        Icons.done_all,
+                        size: 16,
+                        color: colorScheme.primary,
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Action icon (download / cancel / retry) ────────────────────────────────────
+
+class _ActionIcon extends StatelessWidget {
+  final Message message;
+  final Color mutedColor;
+  final VoidCallback onRetry;
+
+  const _ActionIcon({
+    required this.message,
+    required this.mutedColor,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    switch (message.status) {
+      case TransferStatus.readyToReceive:
+        return IconButton(
+          constraints: const BoxConstraints(minWidth: 27, minHeight: 27),
+          padding: EdgeInsets.zero,
+          icon: Icon(
+            Icons.download_outlined,
+            size: 18,
+            color: colorScheme.primary,
+          ),
+          onPressed: () {},
+          tooltip: 'Download file',
+        );
+      case TransferStatus.sending:
+        return IconButton(
+          constraints: const BoxConstraints(minWidth: 27, minHeight: 27),
+          padding: EdgeInsets.zero,
+          icon: Icon(Icons.close, size: 18, color: mutedColor),
+          onPressed: () {},
+          tooltip: 'Cancel transfer',
+        );
+      case TransferStatus.failed:
+        return IconButton(
+          constraints: const BoxConstraints(minWidth: 27, minHeight: 27),
+          padding: EdgeInsets.zero,
+          icon: Icon(Icons.refresh, size: 18, color: colorScheme.primary),
+          onPressed: onRetry,
+          tooltip: 'Retry transfer',
+        );
+      case TransferStatus.received:
+      case TransferStatus.delivered:
+        return const SizedBox(width: 27);
+    }
+  }
+}
+
+// ── Attachment sheet (Sprint 8) ────────────────────────────────────────────────
+
+class _AttachmentSheet extends StatelessWidget {
+  final void Function(String category) onCategorySelected;
+
+  const _AttachmentSheet({required this.onCategorySelected});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    final categories = [
+      _Category('Photos', Icons.image_outlined, false),
+      _Category('Videos', Icons.play_circle_outline, true),
+      _Category('Documents', Icons.insert_drive_file_outlined, false),
+      _Category('Audio', Icons.music_note_outlined, true),
+      _Category('Apps (APKs)', Icons.android_outlined, false),
+      _Category('Other files', Icons.folder_outlined, true),
+    ];
+
+    return Container(
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: 25,
+            offset: const Offset(0, -6),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Grab handle
+          Container(
+            width: 38,
+            height: 4,
+            margin: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(
+              color: colorScheme.outlineVariant,
+              borderRadius: BorderRadius.circular(6),
+            ),
+          ),
+
+          // Header
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Share files',
+                  style: TextStyle(
+                    fontSize: 21,
+                    fontWeight: FontWeight.bold,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: Icon(Icons.close, color: colorScheme.onSurface),
+                onPressed: () => Navigator.of(context).pop(),
+                tooltip: 'Close attachment menu',
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+
+          // 3-column grid of category buttons
+          GridView.count(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: 3,
+            mainAxisSpacing: 20,
+            crossAxisSpacing: 10,
+            childAspectRatio: 0.9,
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            children: categories.map((cat) {
+              final iconBg =
+                  cat.isAlt ? colorScheme.secondary : colorScheme.primary;
+              final iconFg =
+                  cat.isAlt ? colorScheme.onSecondary : colorScheme.onPrimary;
+
+              return GestureDetector(
+                onTap: () => onCategorySelected(cat.label),
+                child: Column(
+                  children: [
+                    Container(
+                      width: 58,
+                      height: 58,
+                      decoration: BoxDecoration(
+                        color: iconBg,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Icon(cat.icon, size: 27, color: iconFg),
+                    ),
+                    const SizedBox(height: 9),
+                    Text(
+                      cat.label,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+
+          // Safe area bottom padding
+          SizedBox(height: MediaQuery.of(context).padding.bottom + 8),
+        ],
+      ),
+    );
+  }
+}
+
+class _Category {
+  final String label;
+  final IconData icon;
+  final bool isAlt; // true → secondary color, false → primary
+
+  const _Category(this.label, this.icon, this.isAlt);
+}

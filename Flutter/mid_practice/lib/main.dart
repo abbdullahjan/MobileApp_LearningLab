@@ -1,65 +1,41 @@
-import 'dart:ffi';
-
 import 'package:flutter/material.dart';
-void main(){
-  runApp(
-    MaterialApp(
-      home: Scaffold(
-        body: CalculatorWidget())
-    )
-  );
+
+class Student {
+  final int regno;
+
+  final String name;
+
+  final double marks;
+
+  Student(this.regno, this.name, this.marks);}
+
+void main() {
+  runApp(MaterialApp(title: 'Flutter Demo', home: MyApp()));
 }
 
-class CalculatorWidget extends StatefulWidget{
-  CalculatorWidget({super.key});
-  
+class MyApp extends StatelessWidget {
+  MyApp({super.key});
 
-  State<CalculatorWidget> createState() => MyCalculatorState();
-}
-
-class MyCalculatorState extends State<CalculatorWidget>{
-  String Input = "";
-
-
+  final List<Student> students = [
+    Student(35, "Ali", 33),
+    Student(15, "Nasir", 63),
+    Student(20, "Javed", 20),  ];
 
   @override
-  Widget build(BuildContext context){
-   return Container(
-          decoration: BoxDecoration(border: Border.all(color: Colors.black)),
-          child: Column(
-            children: [
-              TextField(
-                decoration: InputDecoration(border: OutlineInputBorder()),
-                controller: TextEditingController(text: Input),
-                ),
-              Row(children: [
-                ElevatedButton(onPressed: () => setState(() {
-                  Input = "${Input}1";
-                }), child: Text("1"),),
-                ElevatedButton(onPressed: () => setState(() {
-                  Input = "${Input}2";
-                }), child: Text("2"),),
-                ElevatedButton(onPressed: () => setState(() {
-                  Input = "${Input}3";
-                }), child: Text("3"),),
-                ElevatedButton(onPressed: () => setState(() {
-                  Input = "${Input}+";
-                }), child: Text("+"),),
-                ElevatedButton(onPressed: () => setState(() {
-                  var arr = Input.split("+");
-                  int sum = 0;
-                  for(var i in arr){
-                    if(int.tryParse(i) != null){
-                      sum += int.parse(i);
-                    }
-                  }
-                  Input = "${sum}";
-                }), child: Text("="),),
-
-              ],)
-            ]
-          )
-        );
-      
+  Widget build(BuildContext context) {
+    return Scaffold(
+        body: Container(
+            padding: const EdgeInsets.all(20),
+            child: ListView.builder(
+                itemCount: students.length,
+                itemBuilder: (context, index) {
+                  final item = students[index];
+                  return Row(children: [
+                    Expanded(child: Text("${item.regno}")),
+                    Expanded(child: Text(item.name)),
+                    Expanded(child: Text("${item.marks}")),
+                    Expanded(child: Text(item.marks >= 50 ? "Pass" : "Fail")),
+                  ]);
+                })));
   }
 }

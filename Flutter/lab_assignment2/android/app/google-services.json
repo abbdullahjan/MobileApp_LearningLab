@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "208333909807",
+    "project_id": "lab-assignment2-fe9c7",
+    "storage_bucket": "lab-assignment2-fe9c7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:208333909807:android:3972c9d12fafea39dcfbda",
+        "android_client_info": {
+          "package_name": "com.example.lab_assignment2"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAmCmtvqO1evEIQwGievOkDBF6sECCXlz4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

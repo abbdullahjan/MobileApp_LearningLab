@@ -19,31 +19,97 @@ enum TransferStatus {
   interrupted,
 }
 
-/// A single file message in a conversation.
+/// Type of a conversation message.
+enum MessageType {
+  /// A file transfer (original behaviour).
+  file,
+
+  /// Plain text message.
+  text,
+}
+
+/// Delivery / read receipt for outgoing messages.
+enum DeliveryStatus {
+  /// Being sent right now.
+  sending,
+
+  /// Handed off to the recipient's device.
+  sent,
+
+  /// Recipient's app confirmed storage.
+  delivered,
+
+  /// Recipient opened the conversation after this message arrived.
+  read,
+
+  /// Could not be delivered.
+  failed,
+}
+
+/// A single message in a conversation — either a file transfer or a text chat
+/// message.  New fields are nullable/defaulted so existing DB rows continue to
+/// deserialise correctly.
 class Message {
   final String id;
   final bool isOutgoing;
+  final MessageType messageType;
+
+  // ── File-transfer fields (messageType == file) ────────────────────────────
   final String fileName;
   final String fileSize;
   final String fileExt;
-  final String time;
   final TransferStatus status;
 
   /// Progress value 0.0–1.0, only meaningful when [status] is [TransferStatus.sending].
   final double progress;
+
+  /// Current measured transfer speed in bytes/second (0 when not transferring).
+  final double speedBytesPerSec;
+
+  /// Estimated remaining seconds (null when not calculable).
+  final int? etaSeconds;
+
   final String? localPath;
+
+  /// SHA-256 hex of the transferred file (populated on receive completion).
+  final String? fileHash;
+
+  // ── Text / chat fields (messageType == text) ──────────────────────────────
+  /// For text messages: the message body.
+  /// For file messages: an optional caption attached to the file.
+  final String? textContent;
+
+  /// ID of the message this one replies to (null = no reply).
+  final String? replyToId;
+
+  /// Snapshot of the replied-to message for display (not retransmitted).
+  final String? replyToPreview;
+
+  // ── Delivery receipt ──────────────────────────────────────────────────────
+  final DeliveryStatus deliveryStatus;
+
+  // ── Common ────────────────────────────────────────────────────────────────
+  final String time;
   final DateTime? timestamp;
 
   const Message({
     required this.id,
     required this.isOutgoing,
+    this.messageType = MessageType.file,
     required this.fileName,
     required this.fileSize,
     required this.fileExt,
     required this.time,
     required this.status,
     this.progress = 0.0,
+    this.speedBytesPerSec = 0.0,
+    this.etaSeconds,
     this.localPath,
+    this.fileHash,
+    this.textContent,
+    this.replyToId,
+    this.replyToPreview,
+    this.deliveryStatus = DeliveryStatus.sending,
     this.timestamp,
   });
 
@@ -51,22 +117,38 @@ class Message {
   Message copyWith({
     TransferStatus? status,
     double? progress,
+    double? speedBytesPerSec,
+    int? etaSeconds,
     String? fileName,
     String? fileSize,
     String? fileExt,
     String? time,
     String? localPath,
+    String? fileHash,
+    String? textContent,
+    String? replyToId,
+    String? replyToPreview,
+    DeliveryStatus? deliveryStatus,
+    MessageType? messageType,
   }) {
     return Message(
       id: id,
       isOutgoing: isOutgoing,
+      messageType: messageType ?? this.messageType,
       fileName: fileName ?? this.fileName,
       fileSize: fileSize ?? this.fileSize,
       fileExt: fileExt ?? this.fileExt,
       time: time ?? this.time,
       status: status ?? this.status,
       progress: progress ?? this.progress,
+      speedBytesPerSec: speedBytesPerSec ?? this.speedBytesPerSec,
+      etaSeconds: etaSeconds ?? this.etaSeconds,
       localPath: localPath ?? this.localPath,
+      fileHash: fileHash ?? this.fileHash,
+      textContent: textContent ?? this.textContent,
+      replyToId: replyToId ?? this.replyToId,
+      replyToPreview: replyToPreview ?? this.replyToPreview,
+      deliveryStatus: deliveryStatus ?? this.deliveryStatus,
       timestamp: timestamp,
     );
   }

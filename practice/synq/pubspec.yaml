@@ -40,6 +40,17 @@ dependencies:
   path_provider: ^2.1.7
   open_filex: ^5.0.0
 
+  # Media previews & thumbnails
+  video_thumbnail: ^0.5.3
+  photo_view: ^0.15.0
+
+  # QR code generation and scanning
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^5.2.3
+
+  # Crypto for file integrity
+  crypto: ^3.0.3
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

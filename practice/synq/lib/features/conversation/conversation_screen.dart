@@ -5,6 +5,7 @@ import 'dart:io';
 
 import '../../core/models/message.dart';
 import '../../core/store/conversation_store.dart';
+import '../../core/store/shared_storage.dart';
 import '../../core/network/lan_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../chat_info/chat_info_screen.dart';
@@ -37,6 +38,81 @@ class _ConversationScreenState extends State<ConversationScreen> {
   // navigation between screens.
   late final List<Message> _messages;
   String get _conversationId => widget.conversationId ?? widget.contactName;
+  final Set<String> _exporting = {};
+
+  Future<void> _exportOrShare(Message message) async {
+    final source = message.localPath;
+    if (source == null || _exporting.contains(message.id)) return;
+    if (SharedStorage.isContent(source) || source.startsWith('/storage/')) {
+      try {
+        await SharedStorage.share(source);
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Could not share the file. Check that it still exists.',
+              ),
+            ),
+          );
+        }
+      }
+      return;
+    }
+    setState(() => _exporting.add(message.id));
+    StorageHandle? destination;
+    try {
+      if (!await SharedStorage.supported) {
+        throw StateError(
+          'Shared storage is not available on this Android version.',
+        );
+      }
+      final file = File(source);
+      final length = await file.length();
+      destination = await SharedStorage.create(message.fileName);
+      final sink = File(destination.path).openWrite();
+      try {
+        await sink.addStream(file.openRead());
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+      if (await File(destination.path).length() != length) {
+        throw StateError('The exported file is incomplete.');
+      }
+      await SharedStorage.publish(destination);
+      await ConversationStore.updateMessage(
+        _conversationId,
+        message.copyWith(localPath: destination.uri),
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'File saved to shared storage. The original was kept.',
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (destination != null) {
+        try {
+          await SharedStorage.discard(destination);
+        } catch (_) {}
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not save the file. Check that it exists, and check storage space and permissions.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting.remove(message.id));
+    }
+  }
 
   @override
   void initState() {
@@ -101,7 +177,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   /// Opens the Forward To screen for [message]'s file and appends forwarded
   /// copies to each selected recipient's in-memory conversation.
   Future<void> _openForward(Message message) async {
-    if (message.localPath == null || !await File(message.localPath!).exists()) {
+    if (message.localPath == null ||
+        !await SharedStorage.exists(message.localPath!)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -121,7 +198,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
     for (final id in recipients) {
       try {
-        await LanService.instance.send(id, message.localPath!);
+        await LanService.instance.send(
+          id,
+          message.localPath!,
+          fileName: message.fileName,
+        );
       } catch (_) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -174,13 +255,29 @@ class _ConversationScreenState extends State<ConversationScreen> {
       case TransferStatus.received:
       case TransferStatus.delivered:
         if (message.localPath == null ||
-            !await File(message.localPath!).exists()) {
+            !await SharedStorage.exists(message.localPath!)) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
                 content: Text('The local file is no longer available.'),
               ),
             );
+          }
+          return;
+        }
+        if (SharedStorage.isContent(message.localPath!)) {
+          try {
+            await SharedStorage.view(message.localPath!);
+          } catch (_) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Could not open this file. Check that it still exists and an app can open it.',
+                  ),
+                ),
+              );
+            }
           }
           return;
         }
@@ -298,6 +395,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     onRetry: () => _actOnMessage(msg),
                     onForward: () => _openForward(msg),
                     onCancel: () => _confirmCancel(msg),
+                    onExportOrShare: () => _exportOrShare(msg),
                   );
                 },
               ),
@@ -567,6 +665,7 @@ class _BubbleLine extends StatelessWidget {
   final VoidCallback onRetry;
   final VoidCallback onForward;
   final VoidCallback onCancel;
+  final VoidCallback onExportOrShare;
 
   const _BubbleLine({
     required this.message,
@@ -574,6 +673,7 @@ class _BubbleLine extends StatelessWidget {
     required this.onRetry,
     required this.onForward,
     required this.onCancel,
+    required this.onExportOrShare,
   });
 
   @override
@@ -625,6 +725,17 @@ class _BubbleLine extends StatelessWidget {
             onPressed: onForward,
             icon: const Icon(Icons.shortcut),
             tooltip: 'Forward file',
+          ),
+        if (message.status == TransferStatus.received)
+          IconButton(
+            onPressed: onExportOrShare,
+            icon: const Icon(Icons.ios_share),
+            tooltip:
+                message.localPath != null &&
+                    (SharedStorage.isContent(message.localPath!) ||
+                        message.localPath!.startsWith('/storage/'))
+                ? 'Share file'
+                : 'Save to shared storage',
           ),
       ],
     );

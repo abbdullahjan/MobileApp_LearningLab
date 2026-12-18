@@ -13,6 +13,7 @@ import '../models/message.dart';
 import '../models/user_profile.dart';
 import '../store/conversation_store.dart';
 import '../store/database_service.dart';
+import '../store/shared_storage.dart';
 
 /// Foreground-only LAN discovery and file transfer. Each file/recipient has
 /// its own request and conversation record.
@@ -432,13 +433,18 @@ class LanService {
     ).join();
   }
 
-  Future<void> send(String recipientId, String filePath) async {
+  Future<void> send(
+    String recipientId,
+    String filePath, {
+    String? fileName,
+  }) async {
     final device = ConversationStore.devices
         .where((d) => d.id == recipientId)
         .firstOrNull;
-    final file = File(filePath);
-    final name = p.basename(filePath);
-    final size = await file.exists() ? await file.length() : 0;
+    final name = fileName ?? p.basename(filePath);
+    final source = await SharedStorage.openRead(filePath);
+    final size = source.size ?? 0;
+    await SharedStorage.close(source);
     final now = DateTime.now();
     final message = Message(
       id: _token(),
@@ -498,20 +504,23 @@ class LanService {
       ..findProxy = (_) => 'DIRECT';
     _clients[message.id] = client;
     var current = message;
+    StorageHandle? source;
     try {
       final peer = _peers[recipientId];
-      final file = File(message.localPath ?? '');
       if (peer == null) {
         throw StateError(
           'The recipient is disconnected. Reconnect both devices and retry.',
         );
       }
-      if (message.localPath == null || !await file.exists()) {
+      if (message.localPath == null ||
+          !await SharedStorage.exists(message.localPath!)) {
         throw StateError(
           'The local file is unavailable. Choose the file again.',
         );
       }
-      final length = await file.length();
+      source = await SharedStorage.openRead(message.localPath!);
+      final file = File(source.path);
+      final length = source.size!;
       final base = Uri(
         scheme: 'http',
         host: peer.address.address,
@@ -553,17 +562,34 @@ class LanService {
       );
       upload.contentLength = length;
       var sent = 0;
-      var reported = 0;
-      await for (final chunk in file.openRead()) {
-        upload.add(chunk);
-        sent += chunk.length;
-        if (sent - reported >= 262144) {
-          await upload.flush();
-          reported = sent;
-          current = current.copyWith(progress: length == 0 ? 0 : sent / length);
-          await ConversationStore.updateMessage(recipientId, current);
-        }
-      }
+      final watch = Stopwatch()..start();
+      var lastUi = 0;
+      var lastDb = 0;
+      var progressWrites = 0;
+      await upload.addStream(
+        file.openRead().map((chunk) {
+          sent += chunk.length;
+          final elapsed = watch.elapsedMilliseconds;
+          if (elapsed - lastUi >= 150) {
+            lastUi = elapsed;
+            final persist = elapsed - lastDb >= 1500;
+            if (persist) {
+              lastDb = elapsed;
+              progressWrites++;
+            }
+            current = current.copyWith(
+              progress: length == 0 ? 0 : sent / length,
+            );
+            ConversationStore.reportProgress(
+              recipientId,
+              current,
+              persist: persist,
+            );
+          }
+          return chunk;
+        }),
+      );
+      final saveStarted = watch.elapsedMilliseconds;
       final receipt = await upload.close().timeout(const Duration(minutes: 2));
       final receiptBody = await utf8.decoder.bind(receipt).join();
       if (receipt.statusCode != 200 || receiptBody != 'received') {
@@ -572,6 +598,9 @@ class LanService {
         );
       }
       current = current.copyWith(status: TransferStatus.delivered, progress: 1);
+      debugPrint(
+        'SYNQ transfer: sent $sent bytes in ${watch.elapsedMilliseconds} ms; ${(sent / 1000000 / (watch.elapsedMilliseconds / 1000)).toStringAsFixed(2)} MB/s; progress writes requested $progressWrites; explicit network flushes 0; receipt ${watch.elapsedMilliseconds - saveStarted} ms',
+      );
     } catch (error) {
       debugPrint('SYNQ transfer: ${message.id} failed: $error');
       _failureReasons[message.id] = _cancelledOutgoing.remove(message.id)
@@ -584,6 +613,7 @@ class LanService {
       _clients.remove(message.id);
       _cancelledOutgoing.remove(message.id);
       client.close(force: true);
+      if (source != null) await SharedStorage.close(source);
       await ConversationStore.updateMessage(recipientId, current);
     }
   }
@@ -651,8 +681,7 @@ class LanService {
         }
         if (existing?.status == TransferStatus.received &&
             existing?.localPath != null &&
-            await File(existing!.localPath!).exists() &&
-            await File(existing.localPath!).length() == size) {
+            await SharedStorage.exists(existing!.localPath!, size: size)) {
           request.response.headers.contentType = ContentType.json;
           request.response.write(jsonEncode({'alreadyReceived': true}));
           return;
@@ -743,59 +772,111 @@ class LanService {
             'received',
           ),
         );
-        await directory.create(recursive: true);
-        final fileDirectory = Directory(p.join(directory.path, _token()));
-        await fileDirectory.create(recursive: true);
-        final destination = File(
-          p.join(fileDirectory.path, incoming.message.fileName),
-        );
-        final temporary = File('${destination.path}.part');
+        Directory? fileDirectory;
+        File? destination;
+        File? temporary;
+        StorageHandle? shared;
         var count = 0;
-        var reported = 0;
+        final watch = Stopwatch()..start();
+        var lastUi = 0;
+        var lastDb = 0;
+        var progressWrites = 0;
         var current = incoming.message.copyWith(
           status: TransferStatus.sending,
           progress: 0,
         );
         await ConversationStore.updateMessage(incoming.sender, current);
-        final sink = temporary.openWrite();
+        IOSink? sink;
+        var published = false;
         try {
-          await for (final chunk in request) {
-            if (_cancelledIncoming.remove(incoming.message.id)) {
-              throw StateError('Transfer cancelled');
-            }
-            count += chunk.length;
-            if (count > incoming.size) throw StateError('Unexpected file size');
-            sink.add(chunk);
-            if (count - reported >= 262144) {
-              reported = count;
-              current = current.copyWith(
-                progress: incoming.size == 0 ? 0 : count / incoming.size,
-              );
-              await ConversationStore.updateMessage(incoming.sender, current);
-            }
+          if (storageDirectoryOverride == null &&
+              await SharedStorage.supported) {
+            shared = await SharedStorage.create(incoming.message.fileName);
+            sink = File(shared.path).openWrite();
+          } else {
+            await directory.create(recursive: true);
+            fileDirectory = Directory(p.join(directory.path, _token()));
+            await fileDirectory.create(recursive: true);
+            destination = File(
+              p.join(fileDirectory.path, incoming.message.fileName),
+            );
+            temporary = File('${destination.path}.part');
+            sink = temporary.openWrite();
           }
+          await sink.addStream(
+            request.map((chunk) {
+              if (_cancelledIncoming.remove(incoming.message.id)) {
+                throw StateError('Transfer cancelled');
+              }
+              count += chunk.length;
+              if (count > incoming.size) {
+                throw StateError('Unexpected file size');
+              }
+              final elapsed = watch.elapsedMilliseconds;
+              if (elapsed - lastUi >= 150) {
+                lastUi = elapsed;
+                final persist = elapsed - lastDb >= 1500;
+                if (persist) {
+                  lastDb = elapsed;
+                  progressWrites++;
+                }
+                current = current.copyWith(
+                  progress: incoming.size == 0 ? 0 : count / incoming.size,
+                );
+                ConversationStore.reportProgress(
+                  incoming.sender,
+                  current,
+                  persist: persist,
+                );
+              }
+              return chunk;
+            }),
+          );
+          final saveStarted = watch.elapsedMilliseconds;
           await sink.flush();
           await sink.close();
           if (_cancelledIncoming.remove(incoming.message.id)) {
             throw StateError('Transfer cancelled');
           }
           if (count != incoming.size) throw StateError('Incomplete file');
-          await temporary.rename(destination.path);
+          if (shared != null) {
+            await SharedStorage.publish(shared);
+            published = true;
+          } else {
+            await temporary!.rename(destination!.path);
+          }
           await ConversationStore.updateMessage(
             incoming.sender,
             current.copyWith(
               status: TransferStatus.received,
               progress: 1,
-              localPath: destination.path,
+              localPath: shared?.uri ?? destination!.path,
             ),
           );
           request.response.write('received');
+          debugPrint(
+            'SYNQ transfer: received $count bytes in ${watch.elapsedMilliseconds} ms; ${(count / 1000000 / (watch.elapsedMilliseconds / 1000)).toStringAsFixed(2)} MB/s; progress writes requested $progressWrites; final save ${watch.elapsedMilliseconds - saveStarted} ms',
+          );
         } catch (error) {
           debugPrint('SYNQ transfer: incoming upload failed: $error');
-          await sink.close();
-          if (await temporary.exists()) await temporary.delete();
-          if (await destination.exists()) await destination.delete();
-          if (await fileDirectory.exists()) await fileDirectory.delete();
+          try {
+            await sink?.close();
+          } catch (_) {}
+          if (shared != null && !published) {
+            try {
+              await SharedStorage.discard(shared);
+            } catch (_) {}
+          }
+          if (temporary != null && await temporary.exists()) {
+            await temporary.delete();
+          }
+          if (destination != null && await destination.exists()) {
+            await destination.delete();
+          }
+          if (fileDirectory != null && await fileDirectory.exists()) {
+            await fileDirectory.delete();
+          }
+          _failureReasons[incoming.message.id] = 'Could not save the file. Check storage space and permissions, then ask the sender to retry.';
           await ConversationStore.updateMessage(
             incoming.sender,
             current.copyWith(status: TransferStatus.failed),

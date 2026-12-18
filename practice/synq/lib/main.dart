@@ -6,6 +6,7 @@ import 'core/theme/theme_settings.dart';
 import 'features/splash/splash_screen.dart';
 import 'core/store/database_service.dart';
 import 'core/store/conversation_store.dart';
+import 'core/store/shared_storage.dart';
 import 'core/models/user_profile.dart';
 import 'core/network/lan_service.dart';
 
@@ -88,6 +89,11 @@ class _SynqAppState extends State<SynqApp> with WidgetsBindingObserver {
       customSecondary: Color(customSecondary),
     );
     await ConversationStore.load(service);
+    try {
+      await SharedStorage.cleanup();
+    } catch (error) {
+      debugPrint('SYNQ storage cleanup failed: $error');
+    }
     try {
       await LanService.instance.start(profile['device_id'] as String);
     } catch (_) {

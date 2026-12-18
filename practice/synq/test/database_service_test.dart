@@ -11,6 +11,25 @@ void main() {
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
 
+  test('progress persistence cannot replace a completed transfer', () async {
+    final directory = await Directory.systemTemp.createTemp('synq_progress_');
+    final service = await DatabaseService.open(databasePath: path.join(directory.path, 'db.sqlite'));
+    await ConversationStore.load(service);
+    const message = Message(id: 'progress-id', isOutgoing: true, fileName: 'file.bin', fileSize: '100 bytes', fileExt: 'bin', time: '10:00', status: TransferStatus.sending);
+    await ConversationStore.addOutgoing('peer', message);
+    ConversationStore.reportProgress('peer', message.copyWith(progress: .2), persist: true);
+    ConversationStore.reportProgress('peer', message.copyWith(progress: .8), persist: true);
+    await ConversationStore.updateMessage('peer', message.copyWith(status: TransferStatus.delivered, progress: 1));
+    ConversationStore.reportProgress('peer', message.copyWith(progress: .9), persist: true);
+    final row = (await service.database.query('messages', where: 'id = ?', whereArgs: ['progress-id'])).single;
+    expect(row['status'], 'delivered');
+    expect(row['progress'], 1.0);
+    expect(ConversationStore.messagesFor('peer').single.status, TransferStatus.delivered);
+    await service.close();
+    ConversationStore.reset();
+    await directory.delete(recursive: true);
+  });
+
   test(
     'persists profile, settings, devices and history across reopen',
     () async {

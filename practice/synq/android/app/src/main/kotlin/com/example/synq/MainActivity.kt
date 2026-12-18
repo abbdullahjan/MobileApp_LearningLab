@@ -10,9 +10,13 @@ import java.net.NetworkInterface
 
 class MainActivity : FlutterActivity() {
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var storage: SharedStorage? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val storageService = SharedStorage(this)
+        storage = storageService
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "synq/storage").setMethodCallHandler(storageService::handle)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "synq/network").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
@@ -47,6 +51,12 @@ class MainActivity : FlutterActivity() {
                 result.error("network", e.message, null)
             }
         }
+    }
+
+    @Deprecated("Android permission callback")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        storage?.onPermissionResult(requestCode, grantResults)
     }
 
     override fun onDestroy() {

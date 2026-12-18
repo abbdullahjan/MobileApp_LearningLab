@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'student_details_screen.dart';
-import 'firestore_service.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -11,69 +11,142 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen>
     with SingleTickerProviderStateMixin {
-  // Tab controller for 3 tabs
-  late TabController _tabController;
+  late TabController tabController;
+  int selectedDrawerItem = 0;
 
-  // Which drawer item is selected
-  String _selectedDrawerItem = 'Dashboard';
+  // student record loaded from Firestore
+  Map<String, dynamic>? student;
 
-  // Firestore service
-  final FirestoreService _firestore = FirestoreService();
-
-  // ── Results tab ──────────────────────────────────────────────
-  // Sample marks — user can't change these, just press Calculate
-  final List<Map<String, dynamic>> subjects = [
-    {'name': 'Programming', 'obtained': 85, 'total': 100},
-    {'name': 'Database Systems', 'obtained': 78, 'total': 100},
-    {'name': 'Mobile App Development', 'obtained': 92, 'total': 100},
-    {'name': 'Discrete Mathematics', 'obtained': 70, 'total': 100},
-    {'name': 'Computer Networks', 'obtained': 80, 'total': 100},
+  // ── Results tab ────────────────────────────────────────────────
+  // sample subjects required by the assignment
+  final subjects = [
+    'Programming',
+    'Database Systems',
+    'Mobile App Development',
+    'Discrete Mathematics',
+    'Computer Networks',
   ];
 
-  String resultOutput = '';  // shown after Calculate is pressed
+  // one marks controller per subject (editable, synced with Firestore)
+  List<TextEditingController> marksControllers = [];
 
-  void calculateResult() {
-    int totalObtained = 0;
-    int totalMax = 0;
-    for (var s in subjects) {
-      totalObtained += s['obtained'] as int;
-      totalMax += s['total'] as int;
+  String resultOutput = '';
+  String resultError = '';
+
+  // load saved results from Firestore into the marks fields
+  void loadResults() async {
+    final snap = await FirebaseFirestore.instance
+        .collection('students')
+        .doc('101')
+        .collection('results')
+        .get();
+
+    for (var doc in snap.docs) {
+      final data = doc.data();
+      int index = subjects.indexOf(data['subject'] ?? '');
+      if (index != -1 && index < marksControllers.length) {
+        marksControllers[index].text = '${data['obtainedMarks']}';
+      }
     }
-    double percentage = (totalObtained / totalMax) * 100;
-    String grade;
-    if (percentage >= 90) {
-      grade = 'A+';
-    } else if (percentage >= 80) {
-      grade = 'A';
-    } else if (percentage >= 70) {
-      grade = 'B';
-    } else if (percentage >= 60) {
-      grade = 'C';
-    } else if (percentage >= 50) {
-      grade = 'D';
-    } else {
-      grade = 'F';
-    }
-    setState(() {
-      resultOutput =
-          'Total: $totalObtained / $totalMax\n'
-          'Percentage: ${percentage.toStringAsFixed(1)}%\n'
-          'Grade: $grade';
-    });
   }
 
-  // ── Fee tab ───────────────────────────────────────────────────
+  String gradeFor(double percentage) {
+    if (percentage >= 90) return 'A+';
+    if (percentage >= 80) return 'A';
+    if (percentage >= 70) return 'B';
+    if (percentage >= 60) return 'C';
+    if (percentage >= 50) return 'D';
+    return 'F';
+  }
+
+  // calculate from the current field values and update Firestore
+  void calculateResult() async {
+    int totalObtained = 0;
+    int totalMax = 0;
+    List<int> obtained = [];
+    List<int> totals = [];
+
+    for (var controller in marksControllers) {
+      int? marks = int.tryParse(controller.text);
+      if (marks == null || marks < 0 || marks > 100) {
+        setState(() {
+          resultError = 'Enter valid marks between 0 and 100';
+          resultOutput = '';
+        });
+        return;
+      }
+      obtained.add(marks);
+      totalObtained += marks;
+    }
+    for (int i = 0; i < subjects.length; i++) {
+      // totals stay 100 per subject, kept simple
+      totals.add(100);
+      totalMax += 100;
+    }
+
+    double percentage = (totalObtained / totalMax) * 100;
+
+    setState(() {
+      resultError = '';
+      resultOutput = 'Total: $totalObtained / $totalMax\n'
+          'Percentage: ${percentage.toStringAsFixed(1)}%\n'
+          'Grade: ${gradeFor(percentage)}';
+    });
+
+    // update each subject document in Firestore with new marks
+    for (int i = 0; i < subjects.length; i++) {
+      double subjectPercentage = (obtained[i] / totals[i]) * 100;
+      await FirebaseFirestore.instance
+          .collection('students')
+          .doc('101')
+          .collection('results')
+          .doc(subjects[i])
+          .set({
+        'subject': subjects[i],
+        'obtainedMarks': obtained[i],
+        'totalMarks': totals[i],
+        'percentage': subjectPercentage,
+        'grade': gradeFor(subjectPercentage),
+      });
+    }
+  }
+
+  // ── Fee tab ────────────────────────────────────────────────────
   final totalFeeController = TextEditingController(text: '85000');
   final feePaidController = TextEditingController(text: '55000');
   String feeOutput = '';
   String feeError = '';
-  double feePaidPercent = 0;  // for LinearProgressIndicator
+  String feeSavedInfo = '';
+  double paidPercent = 0;
 
-  void calculateFee() {
+  // load the fee record from Firestore
+  void loadFee() async {
+    final doc = await FirebaseFirestore.instance
+        .collection('students')
+        .doc('101')
+        .collection('fees')
+        .doc('semester')
+        .get();
+
+    if (doc.exists) {
+      final data = doc.data()!;
+      setState(() {
+        totalFeeController.text = '${data['totalFee'] ?? 85000}';
+        feePaidController.text = '${data['paidFee'] ?? 55000}';
+        // show what is actually stored in the database
+        feeSavedInfo =
+            'From Firestore — Remaining Fee: Rs. ${data['remainingFee'] ?? 0}\n'
+            'Payment Status: ${data['paymentStatus'] ?? ''}';
+      });
+      applyFeeNumbers();
+    }
+  }
+
+  // validate and update the fee output on screen (no Firestore write)
+  void applyFeeNumbers() {
     double? totalFee = double.tryParse(totalFeeController.text);
     double? feePaid = double.tryParse(feePaidController.text);
 
-    // Input validation
     if (totalFee == null || feePaid == null) {
       setState(() {
         feeError = 'Please enter valid numbers';
@@ -81,9 +154,9 @@ class _DashboardScreenState extends State<DashboardScreen>
       });
       return;
     }
-    if (totalFee <= 0 || feePaid < 0) {
+    if (totalFee < 0 || feePaid < 0) {
       setState(() {
-        feeError = 'Values cannot be negative or zero';
+        feeError = 'Values cannot be negative';
         feeOutput = '';
       });
       return;
@@ -97,64 +170,155 @@ class _DashboardScreenState extends State<DashboardScreen>
     }
 
     double remaining = totalFee - feePaid;
-    double paidPercent = (feePaid / totalFee) * 100;
-    double remainingPercent = (remaining / totalFee) * 100;
+    double paidPercentage = (feePaid / totalFee) * 100;
+    double remainingPercentage = (remaining / totalFee) * 100;
 
     setState(() {
       feeError = '';
-      feePaidPercent = paidPercent / 100;  // 0.0 to 1.0 for the indicator
-      feeOutput =
-          'Remaining Fee: Rs. ${remaining.toStringAsFixed(0)}\n'
-          'Paid: ${paidPercent.toStringAsFixed(1)}%\n'
-          'Remaining: ${remainingPercent.toStringAsFixed(1)}%';
+      paidPercent = paidPercentage / 100;
+      feeOutput = 'Remaining Fee: Rs. ${remaining.toStringAsFixed(0)}\n'
+          'Paid: ${paidPercentage.toStringAsFixed(1)}%\n'
+          'Remaining: ${remainingPercentage.toStringAsFixed(1)}%';
     });
+  }
+
+  // save the payment to Firestore then refresh from the database
+  void calculateFee() async {
+    applyFeeNumbers();
+    if (feeError.isNotEmpty) return;
+
+    double totalFee = double.parse(totalFeeController.text);
+    double feePaid = double.parse(feePaidController.text);
+    double remaining = totalFee - feePaid;
+    String status = remaining == 0 ? 'Paid' : 'Pending';
+
+    await FirebaseFirestore.instance
+        .collection('students')
+        .doc('101')
+        .collection('fees')
+        .doc('semester')
+        .set({
+      'totalFee': totalFee,
+      'paidFee': feePaid,
+      'remainingFee': remaining,
+      'paymentStatus': status,
+    });
+
+    loadFee(); // refresh the tab with the saved database values
+  }
+
+  // load the student record from Firestore
+  void loadStudent() async {
+    final doc = await FirebaseFirestore.instance
+        .collection('students')
+        .doc('101')
+        .get();
+    setState(() {
+      student = doc.data();
+    });
+  }
+
+  // ── URI parsing + Firestore retrieval ─────────────────────────
+  void openStudentByUri() async {
+    final uri = Uri.parse('studentapp://student/101?name=Ali&semester=5');
+
+    String regNo = uri.pathSegments.last; // 101
+    String name = uri.queryParameters['name'] ?? '';
+    String semester = uri.queryParameters['semester'] ?? '';
+
+    // fetch the actual student record from Firestore
+    final doc = await FirebaseFirestore.instance
+        .collection('students')
+        .doc(regNo)
+        .get();
+
+    if (doc.exists) {
+      final data = doc.data()!;
+      name = data['name'] ?? name;
+      semester = data['semester'] ?? semester;
+    }
+
+    if (mounted) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => StudentDetailsScreen(
+            name: name,
+            regNo: regNo,
+            semester: semester,
+          ),
+        ),
+      );
+    }
+
+    loadStudent(); // refresh dashboard data when we come back
   }
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    tabController = TabController(length: 3, vsync: this);
+
+    // one marks field per subject, sample values as the starting point
+    marksControllers = [
+      TextEditingController(text: '85'),
+      TextEditingController(text: '78'),
+      TextEditingController(text: '92'),
+      TextEditingController(text: '70'),
+      TextEditingController(text: '80'),
+    ];
+
+    loadStudent();
+    loadResults();
+    loadFee();
   }
 
   @override
   void dispose() {
-    _tabController.dispose();
+    tabController.dispose();
     totalFeeController.dispose();
     feePaidController.dispose();
+    for (var c in marksControllers) {
+      c.dispose();
+    }
     super.dispose();
   }
 
   // ── Drawer ────────────────────────────────────────────────────
   Widget buildDrawer() {
-    final items = ['Dashboard', 'Student Profile', 'Academic Results', 'Fee Details', 'Settings'];
-    final icons = [Icons.home, Icons.person, Icons.school, Icons.payment, Icons.settings];
+    final items = [
+      'Dashboard',
+      'Student Profile',
+      'Academic Results',
+      'Fee Details',
+      'Settings'
+    ];
+    final icons = [
+      Icons.dashboard,
+      Icons.person,
+      Icons.school,
+      Icons.payment,
+      Icons.settings
+    ];
 
     return Drawer(
-      child: Column(
+      child: ListView(
         children: [
-          // Drawer header
-          Container(
-            width: double.infinity,
-            color: Colors.blue,
-            padding: const EdgeInsets.fromLTRB(16, 40, 16, 16),
-            child: const Text(
-              'Student Academic Portal',
-              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
-            ),
+          const DrawerHeader(
+            decoration: BoxDecoration(color: Colors.indigo),
+            child: Text('Student Academic Portal',
+                style: TextStyle(color: Colors.white, fontSize: 20)),
           ),
-          // Drawer items
           for (int i = 0; i < items.length; i++)
             ListTile(
-              leading: Icon(icons[i],
-                  color: _selectedDrawerItem == items[i] ? Colors.blue : Colors.grey),
+              leading: Icon(icons[i]),
               title: Text(items[i]),
-              selected: _selectedDrawerItem == items[i],
-              selectedTileColor: Colors.blue[50],
+              selected: selectedDrawerItem == i,
               onTap: () {
                 setState(() {
-                  _selectedDrawerItem = items[i];
+                  selectedDrawerItem = i;
                 });
-                Navigator.pop(context); // close drawer
+                Navigator.pop(context);
               },
             ),
         ],
@@ -162,226 +326,215 @@ class _DashboardScreenState extends State<DashboardScreen>
     );
   }
 
-  // ── Profile Tab ───────────────────────────────────────────────
-  Widget buildProfileTab() {
+  // ── Profile Tab (student card from Firestore) ─────────────────
+  Widget profileTab() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Student card
+          const Text('Profile',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 20),
+
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: Colors.blue[50],
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.blue),
+              border: Border.all(color: Colors.indigo),
+              borderRadius: BorderRadius.circular(8),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: const [
-                Text('Name: Abdullah Jan', style: TextStyle(fontSize: 16)),
-                SizedBox(height: 6),
-                Text('Registration No.: SP24-BCS-142', style: TextStyle(fontSize: 16)),
-                SizedBox(height: 6),
-                Text('Department: Computer Science', style: TextStyle(fontSize: 16)),
-                SizedBox(height: 6),
-                Text('Semester: 6', style: TextStyle(fontSize: 16)),
-                SizedBox(height: 6),
-                Text('Email: abdullah@example.com', style: TextStyle(fontSize: 16)),
-              ],
-            ),
+            child: student == null
+                ? const Text(
+                    'No student record found in Firestore.\n'
+                    'Tap "Open Student by URI" or save a record first.')
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Name: ${student!['name'] ?? ''}',
+                          style: const TextStyle(fontSize: 16)),
+                      const SizedBox(height: 8),
+                      Text(
+                          'Registration No.: ${student!['registrationNumber'] ?? ''}',
+                          style: const TextStyle(fontSize: 16)),
+                      const SizedBox(height: 8),
+                      Text('Department: ${student!['department'] ?? ''}',
+                          style: const TextStyle(fontSize: 16)),
+                      const SizedBox(height: 8),
+                      Text('Semester: ${student!['semester'] ?? ''}',
+                          style: const TextStyle(fontSize: 16)),
+                      const SizedBox(height: 8),
+                      Text('Email: ${student!['email'] ?? ''}',
+                          style: const TextStyle(fontSize: 16)),
+                    ],
+                  ),
           ),
           const SizedBox(height: 20),
-          // View Full Profile button — Navigator.push to StudentDetailsScreen
-          ElevatedButton(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const StudentDetailsScreen(
-                    name: 'Abdullah Jan',
-                    regNo: 'SP24-BCS-142',
-                    semester: '6',
+
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => StudentDetailsScreen(
+                      name: student?['name'] ?? '',
+                      regNo: student?['registrationNumber'] ?? '101',
+                      semester: student?['semester'] ?? '',
+                    ),
                   ),
-                ),
-              );
-            },
-            child: const Text('View Full Profile'),
+                );
+                loadStudent(); // refresh when we come back
+              },
+              child: const Text('View Full Profile'),
+            ),
           ),
           const SizedBox(height: 10),
-          // Open Student by URI button
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
-            onPressed: () {
-              // Parse the URI
-              final uri = Uri.parse('studentapp://student/101?name=Ali&semester=5');
-              final regNo = uri.pathSegments.last;        // 101
-              final name = uri.queryParameters['name']!;  // Ali
-              final semester = uri.queryParameters['semester']!; // 5
-
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => StudentDetailsScreen(
-                    name: name,
-                    regNo: regNo,
-                    semester: semester,
-                  ),
-                ),
-              );
-            },
-            child: const Text('Open Student by URI'),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: openStudentByUri,
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+              child: const Text('Open Student by URI'),
+            ),
           ),
         ],
       ),
     );
   }
 
-  // ── Results Tab ───────────────────────────────────────────────
-  Widget buildResultsTab() {
+  // ── Results Tab (editable marks synced with Firestore) ────────
+  Widget resultsTab() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text('Academic Results',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 10),
-          // Subjects table header
-          Row(
-            children: const [
-              Expanded(flex: 3, child: Text('Subject', style: TextStyle(fontWeight: FontWeight.bold))),
-              Expanded(child: Text('Marks', style: TextStyle(fontWeight: FontWeight.bold))),
-              Expanded(child: Text('Total', style: TextStyle(fontWeight: FontWeight.bold))),
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 20),
+
+          // header
+          const Row(
+            children: [
+              Expanded(flex: 3, child: Text('Subject',
+                  style: TextStyle(fontWeight: FontWeight.bold))),
+              Expanded(child: Text('Marks',
+                  style: TextStyle(fontWeight: FontWeight.bold))),
+              Expanded(child: Text('Total',
+                  style: TextStyle(fontWeight: FontWeight.bold))),
             ],
           ),
           const Divider(),
-          // Subject rows
-          for (var s in subjects)
+
+          // editable marks row per subject
+          for (int i = 0; i < subjects.length; i++)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
-                  Expanded(flex: 3, child: Text(s['name'])),
-                  Expanded(child: Text('${s['obtained']}')),
-                  Expanded(child: Text('${s['total']}')),
+                  Expanded(flex: 3, child: Text(subjects[i])),
+                  Expanded(
+                    child: TextField(
+                      controller: marksControllers[i],
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(isDense: true),
+                    ),
+                  ),
+                  const Expanded(child: Text('100')),
                 ],
               ),
             ),
+
           const SizedBox(height: 20),
-          // Calculate button
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
-              onPressed: () {
-                calculateResult();
-                // Also save to Firestore
-                _firestore.saveResults(subjects);
-              },
+              onPressed: calculateResult,
               child: const Text('Calculate Result'),
             ),
           ),
           const SizedBox(height: 10),
-          // Result output
+
+          if (resultError.isNotEmpty)
+            Text(resultError, style: const TextStyle(color: Colors.red)),
+
           if (resultOutput.isNotEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.green[50],
-                border: Border.all(color: Colors.green),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(resultOutput,
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            ),
+            Text(resultOutput,
+                style: const TextStyle(
+                    fontSize: 16, fontWeight: FontWeight.bold)),
         ],
       ),
     );
   }
 
-  // ── Fee Tab ───────────────────────────────────────────────────
-  Widget buildFeeTab() {
+  // ── Fee Tab (loads and saves through Firestore) ───────────────
+  Widget feeTab() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text('Fee Summary',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 16),
-          // Total Fee input
-          Row(
-            children: [
-              const Text('Total Semester Fee:'),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: totalFeeController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(border: OutlineInputBorder()),
-                ),
-              ),
-            ],
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 20),
+
+          const Text('Total Semester Fee'),
+          const SizedBox(height: 4),
+          TextField(
+            controller: totalFeeController,
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
           ),
-          const SizedBox(height: 10),
-          // Fee Paid input
-          Row(
-            children: [
-              const Text('Fee Paid:'),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: feePaidController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(border: OutlineInputBorder()),
-                ),
-              ),
-            ],
+          const SizedBox(height: 12),
+
+          const Text('Fee Paid'),
+          const SizedBox(height: 4),
+          TextField(
+            controller: feePaidController,
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
           ),
-          const SizedBox(height: 16),
-          // Calculate button
+          const SizedBox(height: 20),
+
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
-              onPressed: () {
-                calculateFee();
-                // Also save to Firestore
-                _firestore.saveFee(
-                  double.tryParse(totalFeeController.text) ?? 0,
-                  double.tryParse(feePaidController.text) ?? 0,
-                );
-              },
+              onPressed: calculateFee,
               child: const Text('Calculate Fee'),
             ),
           ),
           const SizedBox(height: 10),
-          // Error message
+
           if (feeError.isNotEmpty)
             Text(feeError, style: const TextStyle(color: Colors.red)),
-          // Fee output
+
           if (feeOutput.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.blue[50],
-                border: Border.all(color: Colors.blue),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(feeOutput,
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            ),
-            const SizedBox(height: 10),
-            // LinearProgressIndicator for paid percentage
+            Text(feeOutput,
+                style: const TextStyle(
+                    fontSize: 16, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
             const Text('Fee Paid Progress:'),
             const SizedBox(height: 6),
             LinearProgressIndicator(
-              value: feePaidPercent,
+              value: paidPercent,
               minHeight: 12,
-              backgroundColor: Colors.grey[300],
-              color: Colors.blue,
+              color: Colors.indigo,
             ),
+          ],
+
+          // what is currently stored in the database
+          if (feeSavedInfo.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            Text(feeSavedInfo,
+                style: const TextStyle(color: Colors.indigo)),
           ],
         ],
       ),
@@ -393,10 +546,13 @@ class _DashboardScreenState extends State<DashboardScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(_selectedDrawerItem),
-        backgroundColor: Colors.blue,
+        title: const Text('Student Academic Portal'),
+        backgroundColor: Colors.indigo,
         bottom: TabBar(
-          controller: _tabController,
+          controller: tabController,
+          labelColor: Colors.white,
+          unselectedLabelColor: Colors.white70,
+          indicatorColor: Colors.white,
           tabs: const [
             Tab(icon: Icon(Icons.person), text: 'Profile'),
             Tab(icon: Icon(Icons.school), text: 'Results'),
@@ -406,11 +562,11 @@ class _DashboardScreenState extends State<DashboardScreen>
       ),
       drawer: buildDrawer(),
       body: TabBarView(
-        controller: _tabController,
+        controller: tabController,
         children: [
-          buildProfileTab(),
-          buildResultsTab(),
-          buildFeeTab(),
+          profileTab(),
+          resultsTab(),
+          feeTab(),
         ],
       ),
     );

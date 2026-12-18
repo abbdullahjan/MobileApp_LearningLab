@@ -26,6 +26,29 @@ class ConversationStore {
   }
 
   static DatabaseService? _service;
+  static final Map<String, Future<void>> _progressWrites = {};
+
+  /// Updates visible progress immediately; database writes are serialized and
+  /// conditional so an old progress value cannot replace a terminal status.
+  static void reportProgress(String contact, Message message, {bool persist = false}) {
+    final list = messagesFor(contact);
+    final index = list.indexWhere((m) => m.id == message.id);
+    if (index < 0 || list[index].status != TransferStatus.sending) return;
+    list[index] = message;
+    changed();
+    if (!persist || _progressWrites.containsKey(message.id)) return;
+    final db = _service?.database;
+    if (db == null) return;
+    final write = db.update('messages', {'progress': message.progress},
+      where: 'conversation_id = ? AND id = ? AND status = ?',
+      whereArgs: [contact, message.id, TransferStatus.sending.name]).then<void>((_) {});
+    _progressWrites[message.id] = write;
+    write.catchError((Object error) {
+      debugPrint('SYNQ progress persistence failed: $error');
+    }).whenComplete(() {
+      if (identical(_progressWrites[message.id], write)) _progressWrites.remove(message.id);
+    });
+  }
 
   static Future<void> load(DatabaseService service) async {
     _service = service;
@@ -147,6 +170,8 @@ class ConversationStore {
     final list = messagesFor(contact);
     final index = list.indexWhere((m) => m.id == message.id);
     if (index < 0) return;
+    // Wait for at most one in-flight progress write before a status change.
+    try { await _progressWrites[message.id]; } catch (_) {}
     await _service?.database.update(
       'messages',
       {

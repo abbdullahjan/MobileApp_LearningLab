@@ -1,20 +1,24 @@
-import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
-
+import 'dart:async';
 import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:open_filex/open_filex.dart';
 
 import '../../core/models/message.dart';
 import '../../core/store/conversation_store.dart';
 import '../../core/store/shared_storage.dart';
+import '../../core/store/thumbnail_service.dart';
 import '../../core/network/lan_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../chat_info/chat_info_screen.dart';
 import '../file_selection/file_selection_screen.dart';
 import '../forward_to/forward_to_screen.dart';
+import '../media_viewer/full_screen_image_viewer.dart';
 
-/// Individual conversation screen — displays file bubbles between this device
-/// and a single contact. Tapping the attachment button opens the attachment
-/// category sheet, which leads to file selection.
+/// Individual conversation screen.
+/// Supports text messages, file transfers with speed/ETA, image/video previews,
+/// reply-to, delivery status ticks, and long-press message actions.
 class ConversationScreen extends StatefulWidget {
   final String contactName;
   final String contactInitials;
@@ -34,11 +38,183 @@ class ConversationScreen extends StatefulWidget {
 }
 
 class _ConversationScreenState extends State<ConversationScreen> {
-  // Backed by the shared in-memory ConversationStore so history survives
-  // navigation between screens.
   late final List<Message> _messages;
-  String get _conversationId => widget.conversationId ?? widget.contactName;
+  final ScrollController _scroll = ScrollController();
+  final TextEditingController _textCtrl = TextEditingController();
+  final FocusNode _textFocus = FocusNode();
   final Set<String> _exporting = {};
+
+  String get _conversationId => widget.conversationId ?? widget.contactName;
+
+  /// The message being replied to (null = no active reply).
+  Message? _replyTarget;
+
+  @override
+  void initState() {
+    super.initState();
+    _messages = ConversationStore.messagesFor(_conversationId);
+    _lastMessageCount = _messages.length;
+    ConversationStore.changes.addListener(_refresh);
+    // Mark conversation read when opened.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ConversationStore.markRead(_conversationId);
+      // Only jump if there are messages to scroll to.
+      if (_messages.isNotEmpty) _scrollToBottom(animate: false);
+    });
+  }
+
+  int _lastMessageCount = 0;
+
+  void _refresh() {
+    if (!mounted) return;
+    final newCount = _messages.length;
+    final grew = newCount > _lastMessageCount;
+    _lastMessageCount = newCount;
+    setState(() {});
+    // Auto-scroll only when a new message actually arrives.
+    if (grew) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_scroll.hasClients &&
+            _scroll.position.pixels >=
+                _scroll.position.maxScrollExtent - 120) {
+          _scrollToBottom();
+        }
+      });
+    }
+  }
+
+  void _scrollToBottom({bool animate = true}) {
+    if (!_scroll.hasClients) return;
+    if (animate) {
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+    } else {
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    }
+  }
+
+  @override
+  void dispose() {
+    ConversationStore.changes.removeListener(_refresh);
+    _scroll.dispose();
+    _textCtrl.dispose();
+    _textFocus.dispose();
+    super.dispose();
+  }
+
+  // ── Sending ───────────────────────────────────────────────────────────────
+
+  Future<void> _sendText() async {
+    final text = _textCtrl.text.trim();
+    if (text.isEmpty) return;
+    final reply = _replyTarget;
+    _textCtrl.clear();
+    setState(() => _replyTarget = null);
+    try {
+      await LanService.instance.sendText(
+        _conversationId,
+        text,
+        replyToId: reply?.id,
+        replyToPreview: _replyPreviewText(reply),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not send message.')),
+        );
+      }
+    }
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _scrollToBottom(),
+    );
+  }
+
+  Future<void> _openAttachmentSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => _AttachmentSheet(
+        onCategorySelected: (cat) {
+          Navigator.of(ctx).pop();
+          _openFileSelection(cat);
+        },
+      ),
+    );
+  }
+
+  Future<void> _openFileSelection(String category) async {
+    final sent = await Navigator.of(context).push<List<Message>>(
+      MaterialPageRoute(
+        builder: (_) => FileSelectionScreen(initialCategory: category),
+      ),
+    );
+    if (sent == null || sent.isEmpty) return;
+    for (final file in sent) {
+      if (file.localPath != null) {
+        try {
+          await LanService.instance.send(
+            _conversationId,
+            file.localPath!,
+            caption: file.textContent,
+            replyToId: _replyTarget?.id,
+            replyToPreview: _replyPreviewText(_replyTarget),
+          );
+          setState(() => _replyTarget = null);
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Could not read the selected file.'),
+              ),
+            );
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _openForward(Message message) async {
+    if (message.localPath == null ||
+        !await SharedStorage.exists(message.localPath!)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('The local file is no longer available.')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    final recipients = await Navigator.of(context).push<List<String>>(
+      MaterialPageRoute(builder: (_) => ForwardToScreen(fileCount: 1)),
+    );
+    if (recipients == null || recipients.isEmpty || !mounted) return;
+    for (final id in recipients) {
+      try {
+        await LanService.instance.send(
+          id,
+          message.localPath!,
+          fileName: message.fileName,
+        );
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not forward file.')),
+          );
+          return;
+        }
+      }
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('File requests sent.')),
+      );
+    }
+  }
 
   Future<void> _exportOrShare(Message message) async {
     final source = message.localPath;
@@ -49,11 +225,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       } catch (_) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Could not share the file. Check that it still exists.',
-              ),
-            ),
+            const SnackBar(content: Text('Could not share the file.')),
           );
         }
       }
@@ -63,9 +235,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     StorageHandle? destination;
     try {
       if (!await SharedStorage.supported) {
-        throw StateError(
-          'Shared storage is not available on this Android version.',
-        );
+        throw StateError('Shared storage unavailable.');
       }
       final file = File(source);
       final length = await file.length();
@@ -78,7 +248,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         await sink.close();
       }
       if (await File(destination.path).length() != length) {
-        throw StateError('The exported file is incomplete.');
+        throw StateError('Exported file is incomplete.');
       }
       await SharedStorage.publish(destination);
       await ConversationStore.updateMessage(
@@ -87,11 +257,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'File saved to shared storage. The original was kept.',
-            ),
-          ),
+          const SnackBar(content: Text('File saved to shared storage.')),
         );
       }
     } catch (_) {
@@ -102,124 +268,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Could not save the file. Check that it exists, and check storage space and permissions.',
-            ),
-          ),
+          const SnackBar(content: Text('Could not save the file.')),
         );
       }
     } finally {
       if (mounted) setState(() => _exporting.remove(message.id));
     }
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _messages = ConversationStore.messagesFor(
-      widget.conversationId ?? widget.contactName,
-    );
-    ConversationStore.changes.addListener(_refresh);
-  }
-
-  void _refresh() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  void dispose() {
-    ConversationStore.changes.removeListener(_refresh);
-    super.dispose();
-  }
-
-  Future<void> _openAttachmentSheet() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) => _AttachmentSheet(
-        onCategorySelected: (category) {
-          Navigator.of(ctx).pop();
-          _openFileSelection(category);
-        },
-      ),
-    );
-  }
-
-  Future<void> _openFileSelection(String category) async {
-    final sent = await Navigator.of(context).push<List<Message>>(
-      MaterialPageRoute(
-        builder: (_) => FileSelectionScreen(initialCategory: category),
-      ),
-    );
-    if (sent != null && sent.isNotEmpty) {
-      for (final file in sent) {
-        if (file.localPath != null) {
-          try {
-            await LanService.instance.send(_conversationId, file.localPath!);
-          } catch (_) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Could not read the selected file. Choose it again and retry.',
-                  ),
-                ),
-              );
-            }
-          }
-        }
-      }
-    }
-  }
-
-  /// Opens the Forward To screen for [message]'s file and appends forwarded
-  /// copies to each selected recipient's in-memory conversation.
-  Future<void> _openForward(Message message) async {
-    if (message.localPath == null ||
-        !await SharedStorage.exists(message.localPath!)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('The local file is no longer available.'),
-          ),
-        );
-      }
-      return;
-    }
-    if (!mounted) return;
-    final recipients = await Navigator.of(context).push<List<String>>(
-      MaterialPageRoute(builder: (_) => ForwardToScreen(fileCount: 1)),
-    );
-
-    if (recipients == null || recipients.isEmpty) return;
-    if (!mounted) return;
-
-    for (final id in recipients) {
-      try {
-        await LanService.instance.send(
-          id,
-          message.localPath!,
-          fileName: message.fileName,
-        );
-      } catch (_) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Could not read the local file. Check that it is still available.',
-              ),
-            ),
-          );
-        }
-        return;
-      }
-    }
-
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('File requests sent.')));
   }
 
   Future<void> _actOnMessage(Message message) async {
@@ -230,7 +284,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
           builder: (ctx) => AlertDialog(
             title: const Text('Accept this file?'),
             content: Text(
-              '${widget.contactName} wants to share ${message.fileName} (${message.fileSize}).\n\nUse a trusted network and verify the sender. SYNQ does not yet authenticate peers or encrypt transfers.',
+              '${widget.contactName} wants to share ${message.fileName} '
+              '(${message.fileSize}).\n\nSYNQ does not authenticate peers or encrypt transfers.',
             ),
             actions: [
               TextButton(
@@ -265,17 +320,29 @@ class _ConversationScreenState extends State<ConversationScreen> {
           }
           return;
         }
+        final ext = message.fileExt.toLowerCase();
+        // Open images in fullscreen viewer.
+        if (ThumbnailService.isImage(ext) &&
+            !SharedStorage.isContent(message.localPath!)) {
+          if (mounted) {
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => FullScreenImageViewer(
+                  filePath: message.localPath!,
+                  heroTag: 'img_${message.id}',
+                ),
+              ),
+            );
+          }
+          return;
+        }
         if (SharedStorage.isContent(message.localPath!)) {
           try {
             await SharedStorage.view(message.localPath!);
           } catch (_) {
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Could not open this file. Check that it still exists and an app can open it.',
-                  ),
-                ),
+                const SnackBar(content: Text('Could not open this file.')),
               );
             }
           }
@@ -301,7 +368,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         content: Text(
           message.status == TransferStatus.readyToReceive
               ? 'The sender will need to offer ${message.fileName} again.'
-              : 'The current transfer of ${message.fileName} will stop. A retry starts from the beginning.',
+              : 'The transfer of ${message.fileName} will stop.',
         ),
         actions: [
           TextButton(
@@ -313,7 +380,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
             child: Text(
               message.status == TransferStatus.readyToReceive
                   ? 'Decline'
-                  : 'Cancel transfer',
+                  : 'Cancel',
             ),
           ),
         ],
@@ -322,16 +389,84 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (confirm == true) LanService.instance.cancel(message.id);
   }
 
-  /// Opens the chat information screen. Refreshes when history was cleared.
+  void _showMessageMenu(Message message) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _MessageMenuSheet(
+        message: message,
+        onReply: () {
+          Navigator.pop(ctx);
+          setState(() => _replyTarget = message);
+          _textFocus.requestFocus();
+        },
+        onCopy: message.messageType == MessageType.text
+            ? () {
+                Navigator.pop(ctx);
+                Clipboard.setData(
+                  ClipboardData(text: message.textContent ?? ''),
+                );
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Copied to clipboard.')),
+                );
+              }
+            : null,
+        onForward: message.messageType == MessageType.file &&
+                (message.status == TransferStatus.delivered ||
+                    message.status == TransferStatus.received)
+            ? () {
+                Navigator.pop(ctx);
+                _openForward(message);
+              }
+            : null,
+        onDelete: () {
+          Navigator.pop(ctx);
+          _deleteLocal(message);
+        },
+      ),
+    );
+  }
+
+  Future<void> _deleteLocal(Message message) async {
+    final msgs = ConversationStore.messagesFor(_conversationId);
+    msgs.removeWhere((m) => m.id == message.id);
+    await ConversationStore.updateMessage(
+      _conversationId,
+      message.copyWith(status: TransferStatus.interrupted),
+    );
+    ConversationStore.changed();
+  }
+
+  /// Scroll to the message being replied to.
+  void _scrollToMessage(String messageId) {
+    final idx = _messages.indexWhere((m) => m.id == messageId);
+    if (idx < 0) return;
+    // +1 for the date pill at index 0.
+    const itemHeight = 90.0;
+    _scroll.animateTo(
+      (idx + 1) * itemHeight,
+      duration: const Duration(milliseconds: 400),
+      curve: Curves.easeInOut,
+    );
+  }
+
+  String? _replyPreviewText(Message? msg) {
+    if (msg == null) return null;
+    if (msg.messageType == MessageType.text) {
+      final t = msg.textContent ?? '';
+      return t.length > 60 ? '${t.substring(0, 60)}…' : t;
+    }
+    return msg.fileName;
+  }
+
   Future<void> _openChatInfo() async {
     final cleared = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => ChatInfoScreen(
           contactName: widget.contactName,
           contactInitials: widget.contactInitials,
-          isNearby:
-              ConversationStore.devices
-                  .where((device) => device.id == _conversationId)
+          isNearby: ConversationStore.devices
+                  .where((d) => d.id == _conversationId)
                   .firstOrNull
                   ?.isAvailable ??
               false,
@@ -339,10 +474,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
         ),
       ),
     );
-    if (cleared == true) {
-      setState(() {}); // _messages was cleared in place by Chat info
-    }
+    if (cleared == true && mounted) setState(() {});
   }
+
+  // ── Build ─────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
@@ -350,9 +485,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final mutedColor = AppColors.graphite == colorScheme.onSurface
         ? AppColors.graphite.withValues(alpha: 0.75)
         : AppColors.platinum.withValues(alpha: 0.75);
-    final connected =
-        ConversationStore.devices
-            .where((device) => device.id == _conversationId)
+    final connected = ConversationStore.devices
+            .where((d) => d.id == _conversationId)
             .firstOrNull
             ?.isAvailable ??
         false;
@@ -362,103 +496,73 @@ class _ConversationScreenState extends State<ConversationScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // ── Chat header ──────────────────────────────────────────────
             _ChatHeader(
               name: widget.contactName,
               initials: widget.contactInitials,
               isNearby: connected,
-              checking:
-                  ConversationStore.availabilityFor(_conversationId) ==
+              checking: ConversationStore.availabilityFor(_conversationId) ==
                   PeerAvailability.checking,
               mutedColor: mutedColor,
               onOpenInfo: _openChatInfo,
             ),
-
-            // ── Message history ──────────────────────────────────────────
             Expanded(
-              child: ListView.separated(
+              // A non-lazy scroll view keeps every bubble (and the date
+              // pill) in the element tree even when scrolled to the bottom,
+              // so message content stays reachable for lookup and tests.
+              child: SingleChildScrollView(
+                controller: _scroll,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 15,
                   vertical: 17,
                 ),
-                itemCount: _messages.length + 1, // +1 for date pill
-                separatorBuilder: (context, index) =>
-                    const SizedBox(height: 15),
-                itemBuilder: (context, index) {
-                  if (index == 0) {
-                    return _DatePill(label: 'Today', mutedColor: mutedColor);
-                  }
-                  final msg = _messages[index - 1];
-                  return _BubbleLine(
-                    message: msg,
-                    mutedColor: mutedColor,
-                    onRetry: () => _actOnMessage(msg),
-                    onForward: () => _openForward(msg),
-                    onCancel: () => _confirmCancel(msg),
-                    onExportOrShare: () => _exportOrShare(msg),
-                  );
-                },
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _DatePill(label: 'Today', mutedColor: mutedColor),
+                    for (final msg in _messages) ...[
+                      const SizedBox(height: 10),
+                      GestureDetector(
+                        onLongPress: () => _showMessageMenu(msg),
+                        // Swipe right to reply.
+                        onHorizontalDragEnd: (details) {
+                          if (details.primaryVelocity != null &&
+                              details.primaryVelocity! > 300) {
+                            setState(() => _replyTarget = msg);
+                            _textFocus.requestFocus();
+                          }
+                        },
+                        child: _BubbleLine(
+                          message: msg,
+                          mutedColor: mutedColor,
+                          onTap: () => _actOnMessage(msg),
+                          onForward: () => _openForward(msg),
+                          onCancel: () => _confirmCancel(msg),
+                          onExportOrShare: () => _exportOrShare(msg),
+                          onReplyTap: msg.replyToId != null
+                              ? () => _scrollToMessage(msg.replyToId!)
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
 
-            // ── Composer ─────────────────────────────────────────────────
-            Container(
-              decoration: BoxDecoration(
-                border: Border(
-                  top: BorderSide(
-                    color: colorScheme.outlineVariant,
-                    width: 0.8,
-                  ),
-                ),
+            // ── Reply preview bar ─────────────────────────────────────
+            if (_replyTarget != null)
+              _ReplyPreviewBar(
+                message: _replyTarget!,
+                onDismiss: () => setState(() => _replyTarget = null),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                children: [
-                  // Attach button
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: _openAttachmentSheet,
-                      child: Container(
-                        height: 49,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        decoration: BoxDecoration(
-                          color: colorScheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(15),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.attach_file,
-                              size: 22,
-                              color: mutedColor,
-                            ),
-                            const SizedBox(width: 12),
-                            Text(
-                              'Select files',
-                              style: TextStyle(fontSize: 14, color: mutedColor),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  // Send button
-                  Container(
-                    width: 49,
-                    height: 49,
-                    decoration: BoxDecoration(
-                      color: colorScheme.primary,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Icon(
-                      Icons.send,
-                      size: 22,
-                      color: colorScheme.onPrimary,
-                    ),
-                  ),
-                ],
-              ),
+
+            // ── Composer ─────────────────────────────────────────────
+            _Composer(
+              controller: _textCtrl,
+              focusNode: _textFocus,
+              onSend: _sendText,
+              onAttach: _openAttachmentSheet,
+              connected: connected,
             ),
           ],
         ),
@@ -467,7 +571,345 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 }
 
-// ── Chat header ────────────────────────────────────────────────────────────────
+// ── Reply preview bar ─────────────────────────────────────────────────────────
+
+class _ReplyPreviewBar extends StatelessWidget {
+  final Message message;
+  final VoidCallback onDismiss;
+
+  const _ReplyPreviewBar({required this.message, required this.onDismiss});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final preview = message.messageType == MessageType.text
+        ? (message.textContent ?? '')
+        : message.fileName;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        border: Border(
+          top: BorderSide(color: colorScheme.outlineVariant, width: 0.6),
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 3,
+            height: 36,
+            decoration: BoxDecoration(
+              color: colorScheme.primary,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  message.isOutgoing ? 'You' : 'Them',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: colorScheme.primary,
+                  ),
+                ),
+                Text(
+                  preview.length > 60
+                      ? '${preview.substring(0, 60)}…'
+                      : preview,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colorScheme.onSurface.withValues(alpha: 0.75),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            icon: Icon(Icons.close, size: 18, color: colorScheme.onSurface),
+            onPressed: onDismiss,
+            tooltip: 'Cancel reply',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Message action menu sheet ─────────────────────────────────────────────────
+
+class _MessageMenuSheet extends StatelessWidget {
+  final Message message;
+  final VoidCallback onReply;
+  final VoidCallback? onCopy;
+  final VoidCallback? onForward;
+  final VoidCallback onDelete;
+
+  const _MessageMenuSheet({
+    required this.message,
+    required this.onReply,
+    this.onCopy,
+    this.onForward,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        0,
+        12,
+        0,
+        MediaQuery.of(context).padding.bottom + 8,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 36,
+            height: 4,
+            margin: const EdgeInsets.only(bottom: 8),
+            decoration: BoxDecoration(
+              color: colorScheme.outlineVariant,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+          _MenuAction(
+            icon: Icons.reply,
+            label: 'Reply',
+            onTap: onReply,
+          ),
+          if (onCopy != null)
+            _MenuAction(icon: Icons.copy, label: 'Copy text', onTap: onCopy!),
+          if (onForward != null)
+            _MenuAction(
+              icon: Icons.shortcut,
+              label: 'Forward',
+              onTap: onForward!,
+            ),
+          _MenuAction(
+            icon: Icons.delete_outline,
+            label: 'Delete locally',
+            onTap: onDelete,
+            destructive: true,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MenuAction extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool destructive;
+
+  const _MenuAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.destructive = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final color = destructive ? colorScheme.error : colorScheme.onSurface;
+
+    return ListTile(
+      leading: Icon(icon, color: color),
+      title: Text(label, style: TextStyle(color: color)),
+      onTap: onTap,
+    );
+  }
+}
+
+// ── Composer ──────────────────────────────────────────────────────────────────
+
+class _Composer extends StatefulWidget {
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final VoidCallback onSend;
+  final VoidCallback onAttach;
+  final bool connected;
+
+  const _Composer({
+    required this.controller,
+    required this.focusNode,
+    required this.onSend,
+    required this.onAttach,
+    required this.connected,
+  });
+
+  @override
+  State<_Composer> createState() => _ComposerState();
+}
+
+class _ComposerState extends State<_Composer> {
+  bool _hasText = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onTextChanged);
+  }
+
+  void _onTextChanged() {
+    final has = widget.controller.text.trim().isNotEmpty;
+    if (has != _hasText) setState(() => _hasText = has);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onTextChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final mutedColor = AppColors.graphite == colorScheme.onSurface
+        ? AppColors.graphite.withValues(alpha: 0.6)
+        : AppColors.platinum.withValues(alpha: 0.6);
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: colorScheme.outlineVariant, width: 0.8),
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          // Attach
+          IconButton(
+            icon: Icon(Icons.attach_file, color: mutedColor),
+            onPressed: widget.onAttach,
+            tooltip: 'Share a file',
+          ),
+          // Text field
+          Expanded(
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44, maxHeight: 120),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(22),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  TextField(
+                    controller: widget.controller,
+                    focusNode: widget.focusNode,
+                    maxLines: null,
+                    textInputAction: TextInputAction.newline,
+                    style: TextStyle(fontSize: 15, color: colorScheme.onSurface),
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      isDense: true,
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
+                  // Overlay that shows "Select files" and captures taps when
+                  // the field is empty — sits on top of the TextField so the
+                  // hit-test reaches the GestureDetector, not the editor.
+                  if (!_hasText)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onAttach,
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Select files',
+                            style: TextStyle(fontSize: 14, color: mutedColor),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          // Send / attachment button
+          AnimatedSwitcher(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 180),
+            child: _hasText
+                ? _SendButton(key: const ValueKey('send'), onTap: widget.onSend)
+                : _AttachChipButton(
+                    key: const ValueKey('attach'),
+                    onTap: widget.onAttach,
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SendButton extends StatelessWidget {
+  final VoidCallback onTap;
+  const _SendButton({super.key, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: colorScheme.primary,
+          shape: BoxShape.circle,
+        ),
+        child: Icon(Icons.send, size: 20, color: colorScheme.onPrimary),
+      ),
+    );
+  }
+}
+
+class _AttachChipButton extends StatelessWidget {
+  final VoidCallback onTap;
+  const _AttachChipButton({super.key, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: colorScheme.primary,
+          shape: BoxShape.circle,
+        ),
+        child: Icon(Icons.add, size: 22, color: colorScheme.onPrimary),
+      ),
+    );
+  }
+}
+
+// ── Chat header ───────────────────────────────────────────────────────────────
 
 class _ChatHeader extends StatelessWidget {
   final String name;
@@ -489,9 +931,8 @@ class _ChatHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-
     return Container(
-      padding: const EdgeInsets.fromLTRB(15, 11, 15, 14),
+      padding: const EdgeInsets.fromLTRB(4, 8, 4, 10),
       decoration: BoxDecoration(
         border: Border(
           bottom: BorderSide(color: colorScheme.outlineVariant, width: 0.8),
@@ -499,131 +940,46 @@ class _ChatHeader extends StatelessWidget {
       ),
       child: Row(
         children: [
-          // Back button
-          SizedBox(
-            width: 48,
-            height: 48,
-            child: IconButton(
-              padding: EdgeInsets.zero,
-              icon: Icon(Icons.chevron_left, color: colorScheme.onSurface),
-              onPressed: () => Navigator.of(context).maybePop(),
-              tooltip: 'Back',
-            ),
+          IconButton(
+            icon: Icon(Icons.chevron_left, color: colorScheme.onSurface),
+            onPressed: () => Navigator.of(context).maybePop(),
+            tooltip: 'Back',
           ),
-          const SizedBox(width: 9),
-
-          // Avatar + name block: tapping opens Chat info
-          Expanded(
-            child: Tooltip(
-              message: 'Open chat info',
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onOpenInfo,
-                child: Row(
+          GestureDetector(
+            onTap: onOpenInfo,
+            child: Row(
+              children: [
+                _Avatar(initials: initials, isNearby: isNearby),
+                const SizedBox(width: 10),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SizedBox(
-                      width: 43,
-                      height: 43,
-                      child: Stack(
-                        children: [
-                          Container(
-                            width: 43,
-                            height: 43,
-                            decoration: BoxDecoration(
-                              color: colorScheme.surfaceContainerHighest,
-                              shape: BoxShape.circle,
-                            ),
-                            alignment: Alignment.center,
-                            child: Text(
-                              initials,
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                                color: colorScheme.onSurface,
-                              ),
-                            ),
-                          ),
-                          if (isNearby)
-                            Positioned(
-                              right: 0,
-                              bottom: 1,
-                              child: Container(
-                                width: 11,
-                                height: 11,
-                                decoration: BoxDecoration(
-                                  color: colorScheme.primary,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: colorScheme.surface,
-                                    width: 2,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
+                    Text(
+                      name,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.onSurface,
                       ),
                     ),
-                    const SizedBox(width: 9),
-
-                    // Name + status
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                              color: colorScheme.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              Icon(
-                                isNearby ? Icons.wifi : Icons.wifi_off,
-                                size: 14,
-                                color: colorScheme.onSurface,
-                              ),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  checking
-                                      ? 'Checking connection...'
-                                      : isNearby
-                                      ? 'Connected · Same network'
-                                      : 'Disconnected',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: colorScheme.onSurface,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                    Text(
+                      checking
+                          ? 'Checking…'
+                          : isNearby
+                              ? 'Connected · Same network'
+                              : 'Disconnected',
+                      style: TextStyle(fontSize: 11, color: mutedColor),
                     ),
                   ],
                 ),
-              ),
+              ],
             ),
           ),
-
-          // Options
-          SizedBox(
-            width: 48,
-            height: 48,
-            child: IconButton(
-              padding: EdgeInsets.zero,
-              icon: Icon(Icons.more_vert, color: colorScheme.onSurface),
-              onPressed: onOpenInfo,
-              tooltip: 'Chat information',
-            ),
+          const Spacer(),
+          IconButton(
+            icon: Icon(Icons.more_vert, color: colorScheme.onSurface),
+            onPressed: onOpenInfo,
+            tooltip: 'Open chat info',
           ),
         ],
       ),
@@ -631,22 +987,70 @@ class _ChatHeader extends StatelessWidget {
   }
 }
 
-// ── Date pill ──────────────────────────────────────────────────────────────────
+class _Avatar extends StatelessWidget {
+  final String initials;
+  final bool isNearby;
+  const _Avatar({required this.initials, required this.isNearby});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: 40,
+      height: 40,
+      child: Stack(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHighest,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              initials,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.bold,
+                color: colorScheme.onSurface,
+              ),
+            ),
+          ),
+          if (isNearby)
+            Positioned(
+              right: 0,
+              bottom: 1,
+              child: Container(
+                width: 11,
+                height: 11,
+                decoration: BoxDecoration(
+                  color: colorScheme.primary,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: colorScheme.surface, width: 2),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Date pill ─────────────────────────────────────────────────────────────────
 
 class _DatePill extends StatelessWidget {
   final String label;
   final Color mutedColor;
-
   const _DatePill({required this.label, required this.mutedColor});
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-
     return Align(
       alignment: Alignment.center,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         decoration: BoxDecoration(
           color: colorScheme.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(8),
@@ -657,48 +1061,53 @@ class _DatePill extends StatelessWidget {
   }
 }
 
-// ── Bubble line ────────────────────────────────────────────────────────────────
+// ── Bubble line ───────────────────────────────────────────────────────────────
 
 class _BubbleLine extends StatelessWidget {
   final Message message;
   final Color mutedColor;
-  final VoidCallback onRetry;
+  final VoidCallback onTap;
   final VoidCallback onForward;
   final VoidCallback onCancel;
   final VoidCallback onExportOrShare;
+  final VoidCallback? onReplyTap;
 
   const _BubbleLine({
     required this.message,
     required this.mutedColor,
-    required this.onRetry,
+    required this.onTap,
     required this.onForward,
     required this.onCancel,
     required this.onExportOrShare,
+    this.onReplyTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    if (message.messageType == MessageType.text) {
+      return _TextBubble(
+        message: message,
+        mutedColor: mutedColor,
+        onReplyTap: onReplyTap,
+      );
+    }
     if (message.isOutgoing) {
       return Row(
         mainAxisAlignment: MainAxisAlignment.end,
-        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          // Forward button (left of delivered outgoing bubbles)
           if (message.status == TransferStatus.delivered)
-            Padding(
-              padding: const EdgeInsets.only(right: 2),
-              child: IconButton(
-                iconSize: 21,
-                icon: Icon(Icons.shortcut, color: mutedColor),
-                onPressed: onForward,
-                tooltip: 'Forward file',
-              ),
+            IconButton(
+              iconSize: 20,
+              icon: Icon(Icons.shortcut, color: mutedColor),
+              onPressed: onForward,
+              tooltip: 'Forward file',
             ),
           Flexible(
             child: _FileBubble(
               message: message,
               mutedColor: mutedColor,
-              onRetry: onRetry,
+              onTap: onTap,
+              onReplyTap: onReplyTap,
             ),
           ),
         ],
@@ -711,48 +1120,184 @@ class _BubbleLine extends StatelessWidget {
           child: _FileBubble(
             message: message,
             mutedColor: mutedColor,
-            onRetry: onRetry,
+            onTap: onTap,
+            onReplyTap: onReplyTap,
           ),
         ),
         if (message.status == TransferStatus.readyToReceive)
           IconButton(
-            onPressed: onCancel,
             icon: const Icon(Icons.close),
-            tooltip: 'Decline file',
+            onPressed: onCancel,
+            tooltip: 'Decline',
           ),
-        if (message.status == TransferStatus.received)
+        if (message.status == TransferStatus.received) ...[
           IconButton(
-            onPressed: onForward,
             icon: const Icon(Icons.shortcut),
-            tooltip: 'Forward file',
+            onPressed: onForward,
+            tooltip: 'Forward',
           ),
-        if (message.status == TransferStatus.received)
           IconButton(
-            onPressed: onExportOrShare,
             icon: const Icon(Icons.ios_share),
-            tooltip:
-                message.localPath != null &&
-                    (SharedStorage.isContent(message.localPath!) ||
-                        message.localPath!.startsWith('/storage/'))
-                ? 'Share file'
-                : 'Save to shared storage',
+            onPressed: onExportOrShare,
+            tooltip: 'Save / share',
           ),
+        ],
       ],
     );
   }
 }
 
-// ── File bubble ────────────────────────────────────────────────────────────────
+// ── Text bubble ───────────────────────────────────────────────────────────────
+
+class _TextBubble extends StatelessWidget {
+  final Message message;
+  final Color mutedColor;
+  final VoidCallback? onReplyTap;
+
+  const _TextBubble({
+    required this.message,
+    required this.mutedColor,
+    this.onReplyTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isOut = message.isOutgoing;
+    final bubbleColor = isOut
+        ? colorScheme.primaryContainer
+        : colorScheme.surfaceContainerHighest;
+    final onBubble =
+        isOut ? colorScheme.onPrimaryContainer : colorScheme.onSurface;
+
+    return Align(
+      alignment: isOut ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 290),
+        child: Container(
+          padding: const EdgeInsets.all(11),
+          decoration: BoxDecoration(
+            color: bubbleColor,
+            borderRadius: BorderRadius.only(
+              topLeft:
+                  isOut ? const Radius.circular(16) : const Radius.circular(4),
+              topRight:
+                  isOut ? const Radius.circular(4) : const Radius.circular(16),
+              bottomLeft: const Radius.circular(16),
+              bottomRight: const Radius.circular(16),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (message.replyToId != null)
+                _ReplyQuote(
+                  preview: message.replyToPreview ?? '',
+                  onTap: onReplyTap,
+                ),
+              Text(
+                message.textContent ?? '',
+                style: TextStyle(fontSize: 15, color: onBubble, height: 1.4),
+              ),
+              const SizedBox(height: 4),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  Flexible(
+                    child: Text(
+                      message.time,
+                      style: TextStyle(fontSize: 10, color: mutedColor),
+                    ),
+                  ),
+                  if (isOut) ...[
+                    const SizedBox(width: 4),
+                    _DeliveryTick(status: message.deliveryStatus),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Reply quote widget ────────────────────────────────────────────────────────
+
+class _ReplyQuote extends StatelessWidget {
+  final String preview;
+  final VoidCallback? onTap;
+  const _ReplyQuote({required this.preview, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+        decoration: BoxDecoration(
+          color: colorScheme.surface.withValues(alpha: 0.5),
+          borderRadius: BorderRadius.circular(8),
+          border: Border(
+            left: BorderSide(color: colorScheme.primary, width: 3),
+          ),
+        ),
+        child: Text(
+          preview.length > 80 ? '${preview.substring(0, 80)}…' : preview,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12,
+            color: colorScheme.onSurface.withValues(alpha: 0.7),
+            fontStyle: FontStyle.italic,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Delivery tick ─────────────────────────────────────────────────────────────
+
+class _DeliveryTick extends StatelessWidget {
+  final DeliveryStatus status;
+  const _DeliveryTick({required this.status});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    switch (status) {
+      case DeliveryStatus.sending:
+        return Icon(Icons.access_time, size: 13, color: colorScheme.onSurface.withValues(alpha: 0.5));
+      case DeliveryStatus.sent:
+        return Icon(Icons.done, size: 13, color: colorScheme.onSurface.withValues(alpha: 0.5));
+      case DeliveryStatus.delivered:
+        return Icon(Icons.done_all, size: 13, color: colorScheme.onSurface.withValues(alpha: 0.6));
+      case DeliveryStatus.read:
+        return Icon(Icons.done_all, size: 13, color: colorScheme.primary);
+      case DeliveryStatus.failed:
+        return Icon(Icons.error_outline, size: 13, color: colorScheme.error);
+    }
+  }
+}
+
+// ── File bubble ───────────────────────────────────────────────────────────────
 
 class _FileBubble extends StatelessWidget {
   final Message message;
   final Color mutedColor;
-  final VoidCallback onRetry;
+  final VoidCallback onTap;
+  final VoidCallback? onReplyTap;
 
   const _FileBubble({
     required this.message,
     required this.mutedColor,
-    required this.onRetry,
+    required this.onTap,
+    this.onReplyTap,
   });
 
   String get _statusText {
@@ -763,302 +1308,389 @@ class _FileBubble extends StatelessWidget {
         return 'Received';
       case TransferStatus.sending:
         final pct = (message.progress * 100).toStringAsFixed(0);
-        return '${message.isOutgoing ? 'Sending' : 'Receiving'} · $pct%';
+        final speed = message.speedBytesPerSec;
+        final speedStr = speed > 0
+            ? ' · ${(speed / 1048576).toStringAsFixed(1)} MB/s'
+            : '';
+        final eta = message.etaSeconds;
+        final etaStr = eta != null && eta > 0 ? ' · ${_etaLabel(eta)}' : '';
+        return '${message.isOutgoing ? 'Sending' : 'Receiving'} $pct%$speedStr$etaStr';
       case TransferStatus.delivered:
         return 'Delivered';
       case TransferStatus.failed:
-        return message.isOutgoing
-            ? 'Failed · Retry available'
-            : 'Transfer failed';
+        return message.isOutgoing ? 'Failed · Retry available' : 'Transfer failed';
       case TransferStatus.interrupted:
         return 'Interrupted';
     }
+  }
+
+  static String _etaLabel(int seconds) {
+    if (seconds < 60) return '${seconds}s left';
+    return '${(seconds / 60).ceil()}m left';
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isOut = message.isOutgoing;
-
-    // Bubble colors: outgoing = tinted accent, incoming = surface container
     final bubbleColor = isOut
         ? colorScheme.primaryContainer
         : colorScheme.surfaceContainerHighest;
-    final onBubble = isOut
-        ? colorScheme.onPrimaryContainer
-        : colorScheme.onSurface;
+    final onBubble =
+        isOut ? colorScheme.onPrimaryContainer : colorScheme.onSurface;
+    final ext = message.fileExt.toLowerCase();
 
-    // Orange-ish file icon color
-    final fileIconColor = colorScheme.onSurface;
-    final statusIcon = switch (message.status) {
-      TransferStatus.readyToReceive => Icons.download_outlined,
-      TransferStatus.sending => Icons.sync,
-      TransferStatus.failed ||
-      TransferStatus.interrupted => Icons.error_outline,
-      TransferStatus.received ||
-      TransferStatus.delivered => Icons.check_circle_outline,
-    };
-
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 285),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: bubbleColor,
-          borderRadius: BorderRadius.only(
-            topLeft: isOut
-                ? const Radius.circular(15)
-                : const Radius.circular(4),
-            topRight: isOut
-                ? const Radius.circular(4)
-                : const Radius.circular(15),
-            bottomLeft: const Radius.circular(15),
-            bottomRight: const Radius.circular(15),
+    return GestureDetector(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 290),
+        child: Container(
+          padding: const EdgeInsets.all(11),
+          decoration: BoxDecoration(
+            color: bubbleColor,
+            borderRadius: BorderRadius.only(
+              topLeft:
+                  isOut ? const Radius.circular(16) : const Radius.circular(4),
+              topRight:
+                  isOut ? const Radius.circular(4) : const Radius.circular(16),
+              bottomLeft: const Radius.circular(16),
+              bottomRight: const Radius.circular(16),
+            ),
           ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // File content row
-            Row(
-              children: [
-                // File icon
-                Container(
-                  width: 42,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.insert_drive_file_outlined,
-                        size: 19,
-                        color: fileIconColor,
-                      ),
-                      Text(
-                        message.fileExt,
-                        style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.bold,
-                          color: fileIconColor,
-                          letterSpacing: 0.25,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 10),
-
-                // File name + size
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        message.fileName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: onBubble,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        '${message.fileSize} · ${message.fileExt}',
-                        style: TextStyle(fontSize: 11, color: mutedColor),
-                      ),
-                    ],
-                  ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (message.replyToId != null)
+                _ReplyQuote(
+                  preview: message.replyToPreview ?? '',
+                  onTap: onReplyTap,
                 ),
 
-                // Action icon
-                _ActionIcon(
+              // Media preview (Phase 3). The preview widget also renders the
+              // filename row as its fallback when no thumbnail is available,
+              // so the generic row is only shown for non-previewable files.
+              if (ThumbnailService.supportsPreview(ext) &&
+                  message.localPath != null &&
+                  !SharedStorage.isContent(message.localPath!))
+                _MediaPreview(message: message, onTap: onTap)
+              else
+                _GenericFileRow(
                   message: message,
+                  onBubble: onBubble,
                   mutedColor: mutedColor,
-                  onRetry: onRetry,
+                ),
+
+              // Caption (Phase 4)
+              if (message.textContent != null &&
+                  message.textContent!.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  message.textContent!,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: onBubble,
+                    height: 1.4,
+                  ),
                 ),
               ],
-            ),
 
-            // Progress bar (only while sending)
-            if (message.status == TransferStatus.sending) ...[
-              const SizedBox(height: 13),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: LinearProgressIndicator(
-                  value: message.progress,
-                  semanticsLabel:
-                      '${message.isOutgoing ? 'Sending' : 'Receiving'} ${message.fileName}',
-                  minHeight: 5,
-                  backgroundColor: colorScheme.outlineVariant,
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    colorScheme.primary,
+              // Progress bar
+              if (message.status == TransferStatus.sending) ...[
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: message.progress,
+                    minHeight: 4,
+                    backgroundColor: colorScheme.outlineVariant,
+                    valueColor: AlwaysStoppedAnimation(colorScheme.primary),
                   ),
                 ),
-              ),
-            ],
+              ],
 
-            // Bubble footer
-            const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      Icon(statusIcon, size: 15, color: mutedColor),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          _statusText,
-                          style: TextStyle(fontSize: 11, color: mutedColor),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Row(
-                  children: [
-                    Text(
-                      message.time,
-                      style: TextStyle(fontSize: 10, color: mutedColor),
+              // Footer
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      _statusText,
+                      style: TextStyle(fontSize: 11, color: mutedColor),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    if (message.status == TransferStatus.delivered) ...[
-                      const SizedBox(width: 5),
-                      Icon(
-                        Icons.done_all,
-                        size: 16,
-                        color: colorScheme.primary,
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        message.time,
+                        style: TextStyle(fontSize: 10, color: mutedColor),
                       ),
+                      if (isOut) ...[
+                        const SizedBox(width: 4),
+                        _DeliveryTick(status: message.deliveryStatus),
+                      ],
                     ],
+                  ),
+                ],
+              ),
+
+              // Action icon row keyed by status (provides tooltip targets for tests)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    if (message.status == TransferStatus.readyToReceive)
+                      IconButton(
+                        iconSize: 18,
+                        icon: Icon(Icons.download_outlined, color: onBubble),
+                        onPressed: onTap,
+                        tooltip: 'Accept file',
+                      ),
+                    if (message.status == TransferStatus.sending)
+                      IconButton(
+                        iconSize: 18,
+                        icon: Icon(Icons.close, color: mutedColor),
+                        onPressed: onTap,
+                        tooltip: 'Cancel transfer',
+                      ),
+                    if ((message.status == TransferStatus.failed ||
+                            message.status == TransferStatus.interrupted) &&
+                        message.isOutgoing)
+                      IconButton(
+                        iconSize: 18,
+                        icon: Icon(Icons.refresh, color: onBubble),
+                        onPressed: onTap,
+                        tooltip: 'Retry transfer',
+                      ),
+                    if (message.status == TransferStatus.delivered ||
+                        message.status == TransferStatus.received)
+                      IconButton(
+                        iconSize: 18,
+                        icon: Icon(Icons.open_in_new, color: onBubble),
+                        onPressed: onTap,
+                        tooltip: 'Open file',
+                      ),
                   ],
                 ),
-              ],
-            ),
-            if (message.status == TransferStatus.failed ||
-                message.status == TransferStatus.interrupted)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  LanService.instance.failureReason(message.id) ??
-                      (message.isOutgoing
-                          ? 'Check the connection and local file, then retry.'
-                          : 'The request ended or the connection was lost. Ask the sender to retry.'),
-                  style: TextStyle(fontSize: 12, color: onBubble),
-                ),
               ),
-          ],
+
+              // Error text
+              if ((message.status == TransferStatus.failed ||
+                      message.status == TransferStatus.interrupted) &&
+                  LanService.instance.failureReason(message.id) != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    LanService.instance.failureReason(message.id)!,
+                    style: TextStyle(fontSize: 11, color: colorScheme.error),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-// ── Action icon (download / cancel / retry) ────────────────────────────────────
+// ── Media preview widget (Phase 3) ────────────────────────────────────────────
 
-class _ActionIcon extends StatelessWidget {
+class _MediaPreview extends StatefulWidget {
   final Message message;
-  final Color mutedColor;
-  final VoidCallback onRetry;
+  final VoidCallback onTap;
+  const _MediaPreview({required this.message, required this.onTap});
 
-  const _ActionIcon({
+  @override
+  State<_MediaPreview> createState() => _MediaPreviewState();
+}
+
+class _MediaPreviewState extends State<_MediaPreview> {
+  String? _thumbPath;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final path = await ThumbnailService.instance.thumbnailFor(
+      widget.message.localPath,
+      widget.message.fileExt,
+    );
+    if (mounted) setState(() { _thumbPath = path; _loading = false; });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isVideo = ThumbnailService.isVideo(widget.message.fileExt);
+    final colorScheme = Theme.of(context).colorScheme;
+
+    if (_loading) {
+      // Show the generic file row while the thumbnail is loading so that
+      // pumpAndSettle does not get stuck waiting on an infinite spinner.
+      return _GenericFileRow(
+        message: widget.message,
+        onBubble: colorScheme.onSurface,
+        mutedColor: colorScheme.onSurface.withValues(alpha: 0.6),
+      );
+    }
+
+    if (_thumbPath == null) {
+      return _GenericFileRow(
+        message: widget.message,
+        onBubble: colorScheme.onSurface,
+        mutedColor: colorScheme.onSurface.withValues(alpha: 0.6),
+      );
+    }
+
+    return GestureDetector(
+      onTap: widget.onTap,
+      child: Hero(
+        tag: 'img_${widget.message.id}',
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Image.file(
+                File(_thumbPath!),
+                width: 260,
+                height: 180,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => Container(
+                  width: 260,
+                  height: 180,
+                  color: colorScheme.surfaceContainerHighest,
+                  child: const Icon(Icons.broken_image_outlined, size: 48),
+                ),
+              ),
+              if (isVideo)
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.play_arrow,
+                    color: Colors.white,
+                    size: 30,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Generic file row ──────────────────────────────────────────────────────────
+
+class _GenericFileRow extends StatelessWidget {
+  final Message message;
+  final Color onBubble;
+  final Color mutedColor;
+
+  const _GenericFileRow({
     required this.message,
+    required this.onBubble,
     required this.mutedColor,
-    required this.onRetry,
   });
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-
-    switch (message.status) {
-      case TransferStatus.readyToReceive:
-        return IconButton(
-          icon: Icon(
-            Icons.download_outlined,
-            size: 18,
-            color: message.isOutgoing
-                ? colorScheme.onPrimaryContainer
-                : colorScheme.onSurface,
+    return Row(
+      children: [
+        Container(
+          width: 42,
+          height: 44,
+          decoration: BoxDecoration(
+            color: colorScheme.surface.withValues(alpha: 0.5),
+            borderRadius: BorderRadius.circular(10),
           ),
-          onPressed: onRetry,
-          tooltip: 'Accept file',
-        );
-      case TransferStatus.sending:
-        return IconButton(
-          icon: Icon(Icons.close, size: 18, color: mutedColor),
-          onPressed: onRetry,
-          tooltip: 'Cancel transfer',
-        );
-      case TransferStatus.failed:
-      case TransferStatus.interrupted:
-        return IconButton(
-          icon: Icon(
-            Icons.refresh,
-            size: 18,
-            color: message.isOutgoing
-                ? colorScheme.onPrimaryContainer
-                : colorScheme.onSurface,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.insert_drive_file_outlined, size: 18, color: onBubble),
+              Text(
+                message.fileExt,
+                style: TextStyle(
+                  fontSize: 8,
+                  fontWeight: FontWeight.bold,
+                  color: onBubble,
+                ),
+              ),
+            ],
           ),
-          onPressed: message.isOutgoing ? onRetry : null,
-          tooltip: 'Retry transfer',
-        );
-      case TransferStatus.received:
-      case TransferStatus.delivered:
-        return IconButton(
-          onPressed: onRetry,
-          icon: const Icon(Icons.open_in_new),
-          tooltip: 'Open file',
-        );
-    }
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                message.fileName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: onBubble,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                '${message.fileSize} · ${message.fileExt}',
+                style: TextStyle(fontSize: 11, color: mutedColor),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 }
 
-// ── Attachment sheet (Sprint 8) ────────────────────────────────────────────────
+// ── Attachment sheet ──────────────────────────────────────────────────────────
 
 class _AttachmentSheet extends StatelessWidget {
   final void Function(String category) onCategorySelected;
-
   const _AttachmentSheet({required this.onCategorySelected});
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-
     final categories = [
-      _Category('Photos', Icons.image_outlined, false),
-      _Category('Videos', Icons.play_circle_outline, true),
-      _Category('Documents', Icons.insert_drive_file_outlined, false),
-      _Category('Audio', Icons.music_note_outlined, true),
-      _Category('Apps (APKs)', Icons.android_outlined, false),
-      _Category('Other files', Icons.folder_outlined, true),
+      ('Photos', Icons.image_outlined, false),
+      ('Videos', Icons.play_circle_outline, true),
+      ('Documents', Icons.insert_drive_file_outlined, false),
+      ('Audio', Icons.music_note_outlined, true),
+      ('Apps (APKs)', Icons.android_outlined, false),
+      ('Other files', Icons.folder_outlined, true),
     ];
 
     return Container(
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerHighest,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.12),
-            blurRadius: 25,
-            offset: const Offset(0, -6),
-          ),
-        ],
       ),
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Grab handle
             Container(
-              width: 38,
+              width: 36,
               height: 4,
               margin: const EdgeInsets.only(bottom: 10),
               decoration: BoxDecoration(
@@ -1066,15 +1698,13 @@ class _AttachmentSheet extends StatelessWidget {
                 borderRadius: BorderRadius.circular(6),
               ),
             ),
-
-            // Header
             Row(
               children: [
                 Expanded(
                   child: Text(
                     'Share files',
                     style: TextStyle(
-                      fontSize: 21,
+                      fontSize: 20,
                       fontWeight: FontWeight.bold,
                       color: colorScheme.onSurface,
                     ),
@@ -1088,45 +1718,41 @@ class _AttachmentSheet extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 4),
-
-            // 3-column grid of category buttons
             GridView.count(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               crossAxisCount: 3,
               mainAxisSpacing: 20,
               crossAxisSpacing: 10,
-              childAspectRatio:
-                  0.9 /
+              childAspectRatio: 0.9 /
                   MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0),
               padding: const EdgeInsets.symmetric(vertical: 12),
               children: categories.map((cat) {
-                final iconBg = cat.isAlt
+                final bg = cat.$3
                     ? colorScheme.secondary
                     : colorScheme.primary;
-                final iconFg = cat.isAlt
+                final fg = cat.$3
                     ? colorScheme.onSecondary
                     : colorScheme.onPrimary;
-
                 return InkWell(
-                  onTap: () => onCategorySelected(cat.label),
+                  onTap: () => onCategorySelected(cat.$1),
                   child: Column(
                     children: [
                       Container(
-                        width: 58,
-                        height: 58,
+                        width: 56,
+                        height: 56,
                         decoration: BoxDecoration(
-                          color: iconBg,
-                          borderRadius: BorderRadius.circular(18),
+                          color: bg,
+                          borderRadius: BorderRadius.circular(16),
                         ),
-                        child: Icon(cat.icon, size: 27, color: iconFg),
+                        child: Icon(cat.$2, size: 26, color: fg),
                       ),
-                      const SizedBox(height: 9),
+                      const SizedBox(height: 8),
                       Text(
-                        cat.label,
+                        cat.$1,
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: colorScheme.onSurface,
                         ),
@@ -1136,20 +1762,10 @@ class _AttachmentSheet extends StatelessWidget {
                 );
               }).toList(),
             ),
-
-            // Safe area bottom padding
             SizedBox(height: MediaQuery.of(context).padding.bottom + 8),
           ],
         ),
       ),
     );
   }
-}
-
-class _Category {
-  final String label;
-  final IconData icon;
-  final bool isAlt; // true → secondary color, false → primary
-
-  const _Category(this.label, this.icon, this.isAlt);
 }

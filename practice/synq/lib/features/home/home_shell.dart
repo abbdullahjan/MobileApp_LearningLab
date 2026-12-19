@@ -4,9 +4,9 @@ import '../../core/theme/theme_settings.dart';
 import '../../core/store/conversation_store.dart';
 import '../chats/chats_screen.dart';
 import '../nearby_devices/nearby_devices_screen.dart';
+import '../rooms/rooms_screen.dart';
 
-/// Shell widget that owns the two-tab bottom navigation (Chats / Nearby).
-/// Uses [IndexedStack] so each tab retains its scroll position.
+/// Shell widget — three-tab bottom navigation: Chats / Nearby / Rooms.
 class HomeShell extends StatefulWidget {
   final ThemeSettings themeSettings;
   final String displayName;
@@ -41,8 +41,9 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   static const _tabs = [
-    _TabInfo(label: 'Chats', icon: Icons.chat_bubble_outline),
+    _TabInfo(label: 'Chats',  icon: Icons.chat_bubble_outline),
     _TabInfo(label: 'Nearby', icon: Icons.wifi),
+    _TabInfo(label: 'Rooms',  icon: Icons.group_outlined),
   ];
 
   @override
@@ -61,6 +62,7 @@ class _HomeShellState extends State<HomeShell> {
               onOpenNearby: () => setState(() => _currentIndex = 1),
             ),
             NearbyDevicesScreen(themeSettings: widget.themeSettings),
+            RoomsScreen(themeSettings: widget.themeSettings),
           ],
         ),
       ),
@@ -74,13 +76,12 @@ class _HomeShellState extends State<HomeShell> {
         child: SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 3),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 3),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: List.generate(_tabs.length, (i) {
                 final tab = _tabs[i];
                 final active = _currentIndex == i;
-
                 return Semantics(
                   button: true,
                   selected: active,
@@ -88,7 +89,7 @@ class _HomeShellState extends State<HomeShell> {
                   child: InkWell(
                     onTap: () => setState(() => _currentIndex = i),
                     child: SizedBox(
-                      width: 110,
+                      width: 90,
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -97,7 +98,7 @@ class _HomeShellState extends State<HomeShell> {
                                 ? Duration.zero
                                 : const Duration(milliseconds: 150),
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
+                              horizontal: 16,
                               vertical: 6,
                             ),
                             decoration: BoxDecoration(
@@ -111,12 +112,10 @@ class _HomeShellState extends State<HomeShell> {
                               size: 22,
                               color: active
                                   ? colorScheme.onPrimary
-                                  : colorScheme.onSurface.withValues(
-                                      alpha: 0.5,
-                                    ),
+                                  : colorScheme.onSurface.withValues(alpha: 0.5),
                             ),
                           ),
-                          const SizedBox(height: 5),
+                          const SizedBox(height: 4),
                           Text(
                             tab.label,
                             style: TextStyle(
@@ -126,9 +125,7 @@ class _HomeShellState extends State<HomeShell> {
                                   : FontWeight.normal,
                               color: active
                                   ? colorScheme.onSurface
-                                  : colorScheme.onSurface.withValues(
-                                      alpha: 0.5,
-                                    ),
+                                  : colorScheme.onSurface.withValues(alpha: 0.5),
                             ),
                           ),
                         ],

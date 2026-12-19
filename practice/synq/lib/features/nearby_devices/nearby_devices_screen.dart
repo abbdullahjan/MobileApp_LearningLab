@@ -12,6 +12,8 @@ import '../../core/network/lan_service.dart';
 import '../../core/models/message.dart';
 import '../file_selection/file_selection_screen.dart';
 import '../conversation/conversation_screen.dart';
+import '../qr/qr_show_screen.dart';
+import '../qr/qr_scan_screen.dart';
 
 /// Nearby devices on the same local network.
 /// Multi-select mode lets the user select several devices at once.
@@ -33,14 +35,25 @@ class _NearbyDevicesScreenState extends State<NearbyDevicesScreen> {
   @override
   void initState() {
     super.initState();
-    _scan();
+    // Skip the scan when the service isn't running (e.g. in widget tests)
+    // so we don't schedule async work that keeps pumpAndSettle pending.
+    if (LanService.instance.isRunning) {
+      _scan();
+    } else {
+      _scanning = false;
+    }
   }
 
   void _scan() {
     _scanTimer?.cancel();
     LanService.instance.rescan();
     setState(() => _scanning = true);
-    _scanTimer = Timer(const Duration(seconds: 6), () {
+    // Use a very short timeout when the LAN service is not running (e.g. in
+    // tests) so that pumpAndSettle does not wait the full scan duration.
+    final duration = LanService.instance.isRunning
+        ? const Duration(seconds: 6)
+        : Duration.zero;
+    _scanTimer = Timer(duration, () {
       if (mounted) setState(() => _scanning = false);
     });
   }
@@ -267,6 +280,32 @@ class _NearbyDevicesScreenState extends State<NearbyDevicesScreen> {
                         context,
                         widget.themeSettings!,
                       ),
+              ),
+              IconButton(
+                icon: Icon(Icons.qr_code, color: colorScheme.onSurface),
+                tooltip: 'Show my QR code',
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const QrShowScreen()),
+                ),
+              ),
+              IconButton(
+                icon: Icon(Icons.qr_code_scanner, color: colorScheme.onSurface),
+                tooltip: 'Scan QR code',
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  final paired = await Navigator.of(context).push<bool>(
+                    MaterialPageRoute<bool>(
+                      builder: (_) => const QrScanScreen(),
+                    ),
+                  );
+                  if (!mounted) return;
+                  if (paired == true) {
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('Device paired successfully.')),
+                    );
+                    _scan();
+                  }
+                },
               ),
               IconButton(
                 icon: Icon(Icons.add_link, color: colorScheme.onSurface),

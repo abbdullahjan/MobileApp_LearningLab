@@ -7,6 +7,7 @@ import 'dart:io';
 
 import '../../core/models/message.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/store/thumbnail_service.dart';
 
 /// File selection screen — lets the user pick one or more files from mock
 /// storage before sending them in a conversation.
@@ -38,6 +39,7 @@ class _FileSelectionScreenState extends State<FileSelectionScreen> {
     setState(() => _picking = true);
     try {
       final selected = await FilePicker.pickFiles();
+      if (selected.isEmpty) return;
       final root = Directory(
         p.join((await getApplicationDocumentsDirectory()).path, 'outgoing'),
       );
@@ -508,34 +510,8 @@ class _FileRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
           child: Row(
             children: [
-              // File icon
-              Container(
-                width: 42,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.insert_drive_file_outlined,
-                      size: 19,
-                      color: colorScheme.onSurface,
-                    ),
-                    Text(
-                      file.ext,
-                      style: TextStyle(
-                        fontSize: 9,
-                        fontWeight: FontWeight.bold,
-                        color: colorScheme.onSurface,
-                        letterSpacing: 0.25,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              // File icon / thumbnail
+              _FileIcon(file: file),
               const SizedBox(width: 12),
 
               // Name + size
@@ -572,6 +548,83 @@ class _FileRow extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+// ── File icon / thumbnail ─────────────────────────────────────────────────────
+
+class _FileIcon extends StatefulWidget {
+  final SelectableFile file;
+  const _FileIcon({required this.file});
+
+  @override
+  State<_FileIcon> createState() => _FileIconState();
+}
+
+class _FileIconState extends State<_FileIcon> {
+  String? _thumb;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (ThumbnailService.supportsPreview(widget.file.ext) &&
+        widget.file.localPath != null) {
+      ThumbnailService.instance
+          .thumbnailFor(widget.file.localPath, widget.file.ext)
+          .then((p) {
+        if (mounted) setState(() { _thumb = p; _loaded = true; });
+      });
+    } else {
+      _loaded = true;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    if (_loaded && _thumb != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Image.file(
+          File(_thumb!),
+          width: 42,
+          height: 44,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _genericIcon(colorScheme),
+        ),
+      );
+    }
+    return _genericIcon(colorScheme);
+  }
+
+  Widget _genericIcon(ColorScheme colorScheme) {
+    return Container(
+      width: 42,
+      height: 44,
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Icons.insert_drive_file_outlined,
+            size: 19,
+            color: colorScheme.onSurface,
+          ),
+          Text(
+            widget.file.ext,
+            style: TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.bold,
+              color: colorScheme.onSurface,
+            ),
+          ),
+        ],
       ),
     );
   }

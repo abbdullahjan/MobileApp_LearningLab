@@ -4,6 +4,10 @@ class Chat {
   final String name;
   final String initials;
   final String lastFileName;
+
+  /// Last text message preview (empty string when last message was a file).
+  final String lastText;
+
   final String time;
   final bool isNearby;
   final int unreadCount;
@@ -13,6 +17,7 @@ class Chat {
     required this.name,
     required this.initials,
     required this.lastFileName,
+    this.lastText = '',
     required this.time,
     required this.isNearby,
     this.unreadCount = 0,

@@ -395,14 +395,18 @@ class _ChatRow extends StatelessWidget {
                       Row(
                         children: [
                           Icon(
-                            Icons.insert_drive_file_outlined,
+                            chat.lastText.isNotEmpty
+                                ? Icons.chat_bubble_outline
+                                : Icons.insert_drive_file_outlined,
                             size: 15,
                             color: mutedColor,
                           ),
                           const SizedBox(width: 5),
                           Expanded(
                             child: Text(
-                              chat.lastFileName,
+                              chat.lastText.isNotEmpty
+                                  ? chat.lastText
+                                  : chat.lastFileName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: 12, color: mutedColor),

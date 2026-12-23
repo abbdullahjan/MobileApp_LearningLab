@@ -337,6 +337,49 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                         ),
                       ),
 
+                    // ── Auto-accept incoming files ─────────────────────
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.download_done_outlined,
+                            size: 22,
+                            color: colorScheme.primary,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Auto-accept files',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: colorScheme.onSurface,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                Text(
+                                  'Offers from this device start without asking. SYNQ does not authenticate peers.',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: mutedColor,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: ConversationStore.autoAcceptFor(id),
+                            onChanged: (value) =>
+                                ConversationStore.setAutoAccept(id, value),
+                          ),
+                        ],
+                      ),
+                    ),
+
                     // ── Clear chat history ──────────────────────────────
                     Padding(
                       padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),

@@ -534,6 +534,20 @@ class LanService {
     if (offer != null && !offer.isCompleted) offer.complete(true);
   }
 
+  /// Accepts every pending incoming offer whose message id is listed.
+  void acceptAll(Iterable<String> messageIds) {
+    for (final id in messageIds) {
+      accept(id);
+    }
+  }
+
+  /// Declines every pending incoming offer whose message id is listed.
+  void declineAll(Iterable<String> messageIds) {
+    for (final id in messageIds) {
+      cancel(id);
+    }
+  }
+
   /// Phase 1 — optimised file sender.
   Future<void> _sendFile(String recipientId, Message message) async {
     final client = HttpClient()
@@ -991,6 +1005,11 @@ class LanService {
       );
     } else {
       await ConversationStore.updateMessage(sender, message);
+    }
+    // Trusted conversations skip the per-file prompt entirely.
+    if (ConversationStore.autoAcceptFor(sender) &&
+        !decision.isCompleted) {
+      decision.complete(true);
     }
     final accepted = await decision.future.timeout(
       const Duration(seconds: 110),

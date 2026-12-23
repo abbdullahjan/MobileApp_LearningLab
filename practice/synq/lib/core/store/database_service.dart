@@ -15,14 +15,16 @@ class DatabaseService {
   static Future<DatabaseService> open({String? databasePath}) async {
     final db = await openDatabase(
       databasePath ?? path.join(await getDatabasesPath(), 'synq.db'),
-      version: 2,
+      version: 3,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, version) async {
         await _createV1(db);
         await _migrateV1toV2(db);
+        await _migrateV2toV3(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _migrateV1toV2(db);
+        if (oldVersion < 3) await _migrateV2toV3(db);
       },
     );
     final service = DatabaseService(db);
@@ -226,19 +228,40 @@ class DatabaseService {
 
   // ── Conversations ─────────────────────────────────────────────────────────
 
+  static Future<void> _migrateV2toV3(Database db) async {
+    // Per-conversation auto-accept for incoming file offers.
+    final pragmaRows = await db.rawQuery("PRAGMA table_info('conversations')");
+    final cols = pragmaRows.map((r) => r['name'] as String).toSet();
+    if (!cols.contains('auto_accept')) {
+      await db.execute(
+        'ALTER TABLE conversations ADD COLUMN auto_accept INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+  }
+
   Future<void> saveConversation({
     required String id,
     required String name,
     required String initials,
     String? deviceId,
+    bool autoAccept = false,
   }) async {
     await database.insert('conversations', {
       'id': id,
       'name': name,
       'initials': initials,
       'device_id': deviceId,
+      'auto_accept': autoAccept ? 1 : 0,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
+
+  Future<void> updateConversationAutoAccept(String id, bool value) =>
+      database.update(
+        'conversations',
+        {'auto_accept': value ? 1 : 0},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
 
   // ── Messages ──────────────────────────────────────────────────────────────
 

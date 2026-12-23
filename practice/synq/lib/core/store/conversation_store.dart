@@ -24,6 +24,7 @@ class ConversationStore {
   static final List<Room> rooms = [];
   static final Map<String, PeerAvailability> _availability = {};
   static final Map<String, Future<void>> _progressWrites = {};
+  static final Set<String> _autoAccept = {};
 
   static DatabaseService? _service;
 
@@ -38,6 +39,20 @@ class ConversationStore {
 
   static void setAvailability(String id, PeerAvailability availability) =>
       _availability[id] = availability;
+
+  // ── Auto-accept (per-conversation incoming offer policy) ─────────────────
+
+  static bool autoAcceptFor(String id) => _autoAccept.contains(id);
+
+  static Future<void> setAutoAccept(String id, bool value) async {
+    if (value) {
+      _autoAccept.add(id);
+    } else {
+      _autoAccept.remove(id);
+    }
+    await _service?.updateConversationAutoAccept(id, value);
+    changed();
+  }
 
   // ── All-messages accessor (for receipt handler in LanService) ─────────────
 
@@ -86,6 +101,7 @@ class ConversationStore {
     devices.clear();
     rooms.clear();
     _availability.clear();
+    _autoAccept.clear();
 
     final db = service.database;
 
@@ -105,6 +121,7 @@ class ConversationStore {
     // Conversations + messages.
     for (final row in await db.query('conversations')) {
       final convId = row['id'] as String;
+      if (row['auto_accept'] == 1) _autoAccept.add(convId);
       final name = row['name'] as String;
       final rows = await db.query(
         'messages',
@@ -228,6 +245,7 @@ class ConversationStore {
             'name': name ?? contact,
             'initials':
                 initials ?? (contact.isEmpty ? '?' : contact[0].toUpperCase()),
+            'auto_accept': autoAcceptFor(contact) ? 1 : 0,
           },
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
@@ -440,5 +458,6 @@ class ConversationStore {
     devices.clear();
     rooms.clear();
     _availability.clear();
+    _autoAccept.clear();
   }
 }

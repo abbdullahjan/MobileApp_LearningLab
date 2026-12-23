@@ -441,13 +441,37 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void _scrollToMessage(String messageId) {
     final idx = _messages.indexWhere((m) => m.id == messageId);
     if (idx < 0) return;
-    // +1 for the date pill at index 0.
+    // Rough per-bubble estimate; the pill row above shifts content a little.
     const itemHeight = 90.0;
     _scroll.animateTo(
       (idx + 1) * itemHeight,
       duration: const Duration(milliseconds: 400),
       curve: Curves.easeInOut,
     );
+  }
+
+  /// Accepts every incoming offer still waiting in this conversation.
+  void _acceptAllPending() {
+    final ids = _messages
+        .where(
+          (m) =>
+              !m.isOutgoing && m.status == TransferStatus.readyToReceive,
+        )
+        .map((m) => m.id)
+        .toList();
+    LanService.instance.acceptAll(ids);
+  }
+
+  /// Declines every incoming offer still waiting in this conversation.
+  void _declineAllPending() {
+    final ids = _messages
+        .where(
+          (m) =>
+              !m.isOutgoing && m.status == TransferStatus.readyToReceive,
+        )
+        .map((m) => m.id)
+        .toList();
+    LanService.instance.declineAll(ids);
   }
 
   String? _replyPreviewText(Message? msg) {
@@ -490,6 +514,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
             .firstOrNull
             ?.isAvailable ??
         false;
+
+    // Incoming file offers that still need a decision.
+    final pendingIncoming = _messages
+        .where(
+          (m) =>
+              !m.isOutgoing && m.status == TransferStatus.readyToReceive,
+        )
+        .toList();
 
     return Scaffold(
       backgroundColor: colorScheme.surface,
@@ -549,6 +581,15 @@ class _ConversationScreenState extends State<ConversationScreen> {
               ),
             ),
 
+            // ── Pending incoming offers ──────────────────────────────
+            if (pendingIncoming.isNotEmpty)
+              _PendingFilesBar(
+                count: pendingIncoming.length,
+                contactName: widget.contactName,
+                onAcceptAll: _acceptAllPending,
+                onDeclineAll: _declineAllPending,
+              ),
+
             // ── Reply preview bar ─────────────────────────────────────
             if (_replyTarget != null)
               _ReplyPreviewBar(
@@ -566,6 +607,95 @@ class _ConversationScreenState extends State<ConversationScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ── Pending incoming offers bar ───────────────────────────────────────────────
+
+class _PendingFilesBar extends StatelessWidget {
+  final int count;
+  final String contactName;
+  final VoidCallback onAcceptAll;
+  final VoidCallback onDeclineAll;
+
+  const _PendingFilesBar({
+    required this.count,
+    required this.contactName,
+    required this.onAcceptAll,
+    required this.onDeclineAll,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final mutedColor = AppColors.graphite == colorScheme.onSurface
+        ? AppColors.graphite.withValues(alpha: 0.75)
+        : AppColors.platinum.withValues(alpha: 0.75);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        border: Border(
+          top: BorderSide(color: colorScheme.outlineVariant, width: 0.8),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.file_download_outlined,
+            size: 20,
+            color: colorScheme.primary,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$count file${count == 1 ? '' : 's'} waiting',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+                Text(
+                  '$contactName wants to share them with you.',
+                  style: TextStyle(fontSize: 11, color: mutedColor),
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: onDeclineAll,
+            style: TextButton.styleFrom(
+              foregroundColor: colorScheme.secondary,
+              textStyle: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            child: const Text('Decline all'),
+          ),
+          const SizedBox(width: 4),
+          FilledButton(
+            onPressed: onAcceptAll,
+            style: FilledButton.styleFrom(
+              backgroundColor: colorScheme.primary,
+              foregroundColor: colorScheme.onPrimary,
+              padding: const EdgeInsets.symmetric(horizontal: 13),
+              minimumSize: const Size(0, 38),
+              textStyle: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            child: const Text('Accept all'),
+          ),
+        ],
       ),
     );
   }

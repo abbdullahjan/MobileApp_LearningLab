@@ -23,6 +23,8 @@ class ConversationStore {
   static final List<NearbyDevice> devices = [];
   static final List<Room> rooms = [];
   static final Map<String, PeerAvailability> _availability = {};
+  static final Set<String> _trusted = {};
+  static final Set<String> _trustPrompted = {};
   static final Map<String, Future<void>> _progressWrites = {};
 
   static DatabaseService? _service;
@@ -38,6 +40,25 @@ class ConversationStore {
 
   static void setAvailability(String id, PeerAvailability availability) =>
       _availability[id] = availability;
+
+  static bool isTrusted(String id) => _trusted.contains(id);
+  static bool shouldAskTrust(String id) =>
+      devices.any((device) => device.id == id) && !_trustPrompted.contains(id);
+
+  static Future<void> setTrust(String id, bool trusted) async {
+    await _service?.database.insert('contact_trust', {
+      'device_id': id,
+      'is_trusted': trusted ? 1 : 0,
+      'prompted': 1,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    if (trusted) {
+      _trusted.add(id);
+    } else {
+      _trusted.remove(id);
+    }
+    _trustPrompted.add(id);
+    changed();
+  }
 
   // ── All-messages accessor (for receipt handler in LanService) ─────────────
 
@@ -68,13 +89,15 @@ class ConversationStore {
         )
         .then<void>((_) {});
     _progressWrites[message.id] = write;
-    write.catchError((Object e) {
-      debugPrint('SYNQ progress persistence failed: $e');
-    }).whenComplete(() {
-      if (identical(_progressWrites[message.id], write)) {
-        _progressWrites.remove(message.id);
-      }
-    });
+    write
+        .catchError((Object e) {
+          debugPrint('SYNQ progress persistence failed: $e');
+        })
+        .whenComplete(() {
+          if (identical(_progressWrites[message.id], write)) {
+            _progressWrites.remove(message.id);
+          }
+        });
   }
 
   // ── Load from DB ──────────────────────────────────────────────────────────
@@ -86,8 +109,16 @@ class ConversationStore {
     devices.clear();
     rooms.clear();
     _availability.clear();
+    _trusted.clear();
+    _trustPrompted.clear();
 
     final db = service.database;
+
+    for (final row in await db.query('contact_trust')) {
+      final id = row['device_id'] as String;
+      if (row['is_trusted'] == 1) _trusted.add(id);
+      if (row['prompted'] == 1) _trustPrompted.add(id);
+    }
 
     // Known devices.
     for (final row in await db.query('devices')) {
@@ -114,13 +145,15 @@ class ConversationStore {
       );
       final messages = rows.map(_rowToMessage).toList();
       _conversations[convId] = messages;
-      chats.add(_buildChat(
-        id: convId,
-        name: name,
-        initials: row['initials'] as String,
-        messages: messages,
-        isNearby: false,
-      ));
+      chats.add(
+        _buildChat(
+          id: convId,
+          name: name,
+          initials: row['initials'] as String,
+          messages: messages,
+          isNearby: false,
+        ),
+      );
     }
 
     // Rooms.
@@ -221,16 +254,12 @@ class ConversationStore {
     final db = _service?.database;
     if (db != null) {
       await db.transaction((txn) async {
-        await txn.insert(
-          'conversations',
-          {
-            'id': contact,
-            'name': name ?? contact,
-            'initials':
-                initials ?? (contact.isEmpty ? '?' : contact[0].toUpperCase()),
-          },
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+        await txn.insert('conversations', {
+          'id': contact,
+          'name': name ?? contact,
+          'initials':
+              initials ?? (contact.isEmpty ? '?' : contact[0].toUpperCase()),
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
         await txn.insert(
           'messages',
           _messageToRow(contact, message),
@@ -283,7 +312,8 @@ class ConversationStore {
     final chat = Chat(
       id: contact,
       name: current?.name ?? name ?? contact,
-      initials: current?.initials ??
+      initials:
+          current?.initials ??
           initials ??
           (contact.isEmpty ? '?' : contact[0].toUpperCase()),
       lastFileName: message.messageType == MessageType.file
@@ -294,7 +324,9 @@ class ConversationStore {
           : (current?.lastText ?? ''),
       time: message.time,
       isNearby: devices.any((d) => d.id == contact && d.isAvailable),
-      unreadCount: message.isOutgoing ? (current?.unreadCount ?? 0) : (current?.unreadCount ?? 0) + 1,
+      unreadCount: message.isOutgoing
+          ? (current?.unreadCount ?? 0)
+          : (current?.unreadCount ?? 0) + 1,
     );
     if (index < 0) {
       chats.add(chat);
@@ -376,6 +408,35 @@ class ConversationStore {
 
   // ── Clear conversation ────────────────────────────────────────────────────
 
+  /// Delete metadata and messages, leaving the actual shared files untouched.
+  static Future<bool> deleteChat(String contact) async {
+    final messages = _conversations[contact];
+    if (messages != null &&
+        messages.any(
+          (message) =>
+              message.messageType == MessageType.file &&
+              (message.status == TransferStatus.sending ||
+                  message.status == TransferStatus.readyToReceive),
+        )) {
+      return false;
+    }
+    await _service?.database.transaction((txn) async {
+      await txn.delete('conversations', where: 'id = ?', whereArgs: [contact]);
+      await txn.delete(
+        'contact_trust',
+        where: 'device_id = ?',
+        whereArgs: [contact],
+      );
+    });
+    _trusted.remove(contact);
+    _trustPrompted.remove(contact);
+    messages?.clear();
+    _conversations.remove(contact);
+    chats.removeWhere((chat) => chat.id == contact);
+    changed();
+    return true;
+  }
+
   static Future<void> clear(String contact) async {
     await _service?.database.delete(
       'messages',
@@ -440,5 +501,7 @@ class ConversationStore {
     devices.clear();
     rooms.clear();
     _availability.clear();
+    _trusted.clear();
+    _trustPrompted.clear();
   }
 }

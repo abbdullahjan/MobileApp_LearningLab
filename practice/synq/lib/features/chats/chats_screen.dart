@@ -30,6 +30,103 @@ class _ChatsScreenState extends State<ChatsScreen> {
   String _searchQuery = '';
   String _activeFilter = 'All';
 
+  Future<void> _chatOptions(Chat chat) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                ConversationStore.isTrusted(chat.id)
+                    ? Icons.shield_outlined
+                    : Icons.verified_user_outlined,
+              ),
+              title: Text(
+                ConversationStore.isTrusted(chat.id)
+                    ? 'Untrust Contact'
+                    : 'Trust Contact',
+              ),
+              onTap: () => Navigator.pop(context, 'trust'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('Delete Chat'),
+              onTap: () => Navigator.pop(context, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'trust') {
+      final trusted = !ConversationStore.isTrusted(chat.id);
+      try {
+        await ConversationStore.setTrust(chat.id, trusted);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                trusted
+                    ? 'Contact trusted. Incoming files will be accepted automatically.'
+                    : 'Contact untrusted. Incoming files will require your approval.',
+              ),
+            ),
+          );
+        }
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Could not update trust. Please try again.'),
+            ),
+          );
+        }
+      }
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete chat?'),
+        content: Text(
+          'Delete your conversation with ${chat.name}? Downloaded files will be kept.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final deleted = await ConversationStore.deleteChat(chat.id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            deleted ? 'Chat deleted. Downloaded files were kept.' : 'Finish or cancel active file transfers before deleting this chat.',
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not delete the chat. Please try again.'),
+          ),
+        );
+      }
+    }
+  }
+
   List<Chat> get _filteredChats {
     var chats = ConversationStore.chats;
 
@@ -228,6 +325,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                       chat: chat,
                       isLast: isLast,
                       mutedColor: mutedColor,
+                      onLongPress: () => _chatOptions(chat),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => ConversationScreen(
@@ -292,12 +390,14 @@ class _ChatRow extends StatelessWidget {
   final bool isLast;
   final Color mutedColor;
   final VoidCallback onTap;
+  final VoidCallback onLongPress;
 
   const _ChatRow({
     required this.chat,
     required this.isLast,
     required this.mutedColor,
     required this.onTap,
+    required this.onLongPress,
   });
 
   @override
@@ -306,6 +406,7 @@ class _ChatRow extends StatelessWidget {
 
     return Semantics(
       button: true,
+      onLongPress: onLongPress,
       label:
           '${chat.name}, ${switch (ConversationStore.availabilityFor(chat.id)) {
             PeerAvailability.connected => 'nearby',
@@ -315,6 +416,7 @@ class _ChatRow extends StatelessWidget {
       excludeSemantics: true,
       child: GestureDetector(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Container(
           decoration: BoxDecoration(
             border: isLast

@@ -23,18 +23,22 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
   late TextEditingController deptController;
   late TextEditingController semController;
   late TextEditingController emailController;
+  final totalFeeController = TextEditingController(text: '85000');
+  final paidFeeController = TextEditingController(text: '55000');
   String message = '';
   bool isError = false;
+  List<Map<String, dynamic>> students = [];
 
   @override
   void initState() {
     super.initState();
     nameController = TextEditingController(text: widget.name);
     regController = TextEditingController(text: widget.regNo);
-    deptController = TextEditingController(text: 'Computer Science');
+    deptController = TextEditingController();
     semController = TextEditingController(text: widget.semester);
-    emailController = TextEditingController(text: 'student@example.com');
+    emailController = TextEditingController();
     loadStudent();
+    loadStudents();
   }
 
   @override
@@ -44,10 +48,13 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
     deptController.dispose();
     semController.dispose();
     emailController.dispose();
+    totalFeeController.dispose();
+    paidFeeController.dispose();
     super.dispose();
   }
 
   void showMessage(String text, bool error) {
+    if (!mounted) return;
     setState(() {
       message = text;
       isError = error;
@@ -64,11 +71,14 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
 
       if (doc.exists) {
         final data = doc.data()!;
+        if (!mounted) return;
         setState(() {
-          nameController.text = data['name'] ?? '';
-          deptController.text = data['department'] ?? '';
-          semController.text = data['semester'] ?? '';
-          emailController.text = data['email'] ?? '';
+          nameController.text = '${data['name'] ?? ''}';
+          deptController.text = '${data['department'] ?? ''}';
+          semController.text = '${data['semester'] ?? ''}';
+          emailController.text = '${data['email'] ?? ''}';
+          totalFeeController.text = '${data['totalFee'] ?? 85000}';
+          paidFeeController.text = '${data['paidFee'] ?? 55000}';
         });
         showMessage('Record loaded from Firestore', false);
       } else {
@@ -81,23 +91,46 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
 
   // Add / Edit: save or update the student record
   void saveStudent() async {
-    if (nameController.text.isEmpty || regController.text.isEmpty) {
+    if (nameController.text.trim().isEmpty ||
+        regController.text.trim().isEmpty) {
       showMessage('Name and Reg No. are required', true);
       return;
     }
+
+    double? totalFee = double.tryParse(totalFeeController.text);
+    double? paidFee = double.tryParse(paidFeeController.text);
+    if (totalFee == null ||
+        paidFee == null ||
+        !totalFee.isFinite ||
+        !paidFee.isFinite ||
+        totalFee <= 0 ||
+        paidFee < 0 ||
+        paidFee > totalFee) {
+      showMessage(
+        'Enter a positive total fee and a paid amount between 0 and the total fee',
+        true,
+      );
+      return;
+    }
+    double remainingFee = totalFee - paidFee;
 
     try {
       await FirebaseFirestore.instance
           .collection('students')
           .doc(regController.text.trim())
           .set({
-        'name': nameController.text.trim(),
-        'registrationNumber': regController.text.trim(),
-        'department': deptController.text.trim(),
-        'semester': semController.text.trim(),
-        'email': emailController.text.trim(),
-      });
+            'name': nameController.text.trim(),
+            'registrationNumber': regController.text.trim(),
+            'department': deptController.text.trim(),
+            'semester': semController.text.trim(),
+            'email': emailController.text.trim(),
+            'totalFee': totalFee,
+            'paidFee': paidFee,
+            'remainingFee': remainingFee,
+            'paymentStatus': remainingFee == 0 ? 'Paid' : 'Pending',
+          });
       showMessage('Student saved to Firestore', false);
+      loadStudents();
     } catch (e) {
       showMessage('Error: could not save to Firestore', true);
     }
@@ -108,9 +141,11 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
     setState(() {
       nameController.clear();
       regController.clear();
-      deptController.text = 'Computer Science';
+      deptController.clear();
       semController.clear();
       emailController.clear();
+      totalFeeController.text = '85000';
+      paidFeeController.text = '55000';
       message = '';
     });
   }
@@ -128,8 +163,30 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
           .doc(regController.text.trim())
           .delete();
       showMessage('Student deleted from Firestore', false);
+      loadStudents();
     } catch (e) {
       showMessage('Error: could not delete from Firestore', true);
+    }
+  }
+
+  // Read the collection again after a change, as in the course guide.
+  void loadStudents() async {
+    try {
+      final snapshot = await FirebaseFirestore.instance
+          .collection('students')
+          .get();
+      if (!mounted) return;
+      List<Map<String, dynamic>> loadedStudents = [];
+      for (var doc in snapshot.docs) {
+        Map<String, dynamic> data = doc.data();
+        data['registrationNumber'] = data['registrationNumber'] ?? doc.id;
+        loadedStudents.add(data);
+      }
+      setState(() {
+        students = loadedStudents;
+      });
+    } catch (e) {
+      showMessage('Error: could not load students', true);
     }
   }
 
@@ -145,8 +202,10 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Student Record',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+            const Text(
+              'Student Record',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 20),
 
             const Text('Name'),
@@ -155,7 +214,8 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
               controller: nameController,
               decoration: InputDecoration(
                 border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -166,7 +226,8 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
               controller: regController,
               decoration: InputDecoration(
                 border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -177,7 +238,8 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
               controller: deptController,
               decoration: InputDecoration(
                 border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -188,7 +250,8 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
               controller: semController,
               decoration: InputDecoration(
                 border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -199,15 +262,31 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
               controller: emailController,
               decoration: InputDecoration(
                 border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
               ),
+            ),
+            const SizedBox(height: 12),
+            const Text('Total Semester Fee'),
+            TextField(
+              controller: totalFeeController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 12),
+            const Text('Fee Paid'),
+            TextField(
+              controller: paidFeeController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
             ),
             const SizedBox(height: 20),
 
             if (message.isNotEmpty)
-              Text(message,
-                  style: TextStyle(
-                      color: isError ? Colors.red : Colors.green)),
+              Text(
+                message,
+                style: TextStyle(color: isError ? Colors.red : Colors.green),
+              ),
 
             const SizedBox(height: 8),
 
@@ -246,35 +325,28 @@ class _StudentDetailsScreenState extends State<StudentDetailsScreen> {
             ),
 
             const SizedBox(height: 30),
-            const Text('All Students in Firestore',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text(
+              'All Students in Firestore',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 10),
 
-            // live list of students, refreshes after every save/delete
-            StreamBuilder(
-              stream: FirebaseFirestore.instance
-                  .collection('students')
-                  .snapshots(),
-              builder: (context, snapshot) {
-                if (!snapshot.hasData) {
-                  return const Text('Loading...');
-                }
-                final students = snapshot.data!.docs;
-                if (students.isEmpty) {
-                  return const Text('No students saved yet');
-                }
-                return ListView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: students.length,
-                  itemBuilder: (context, index) {
-                    final s = students[index].data();
-                    return ListTile(
-                      leading: const Icon(Icons.person),
-                      title: Text(s['name'] ?? ''),
-                      subtitle:
-                          Text('${s['registrationNumber']} | Sem ${s['semester']}'),
-                    );
+            if (students.isEmpty) const Text('No students saved yet'),
+            ListView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: students.length,
+              itemBuilder: (context, index) {
+                final s = students[index];
+                return ListTile(
+                  leading: const Icon(Icons.person),
+                  title: Text('${s['name'] ?? ''}'),
+                  subtitle: Text(
+                    '${s['registrationNumber'] ?? ''} | Sem ${s['semester'] ?? ''}\nFee: Rs. ${s['paidFee'] ?? 0} / ${s['totalFee'] ?? 0}',
+                  ),
+                  onTap: () {
+                    regController.text = '${s['registrationNumber'] ?? ''}';
+                    loadStudent();
                   },
                 );
               },

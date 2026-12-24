@@ -60,7 +60,44 @@ class _ConversationScreenState extends State<ConversationScreen> {
       ConversationStore.markRead(_conversationId);
       // Only jump if there are messages to scroll to.
       if (_messages.isNotEmpty) _scrollToBottom(animate: false);
+      if (mounted && ConversationStore.shouldAskTrust(_conversationId)) {
+        unawaited(_askTrust());
+      }
     });
+  }
+
+  Future<void> _askTrust() async {
+    final trust = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Trust ${widget.contactName}?'),
+        content: const Text(
+          'Trusted contacts can send files without asking each time. Device identity is not verified, so use this only on trusted networks. You can change this later from the chat list.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Not now'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Trust contact'),
+          ),
+        ],
+      ),
+    );
+    if (trust == null || !mounted) return;
+    try {
+      await ConversationStore.setTrust(_conversationId, trust);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not save your choice. Please try again.'),
+          ),
+        );
+      }
+    }
   }
 
   int _lastMessageCount = 0;
@@ -76,8 +113,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (_scroll.hasClients &&
-            _scroll.position.pixels >=
-                _scroll.position.maxScrollExtent - 120) {
+            _scroll.position.pixels >= _scroll.position.maxScrollExtent - 120) {
           _scrollToBottom();
         }
       });
@@ -128,9 +164,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         );
       }
     }
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => _scrollToBottom(),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
   Future<void> _openAttachmentSheet() async {
@@ -183,7 +217,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
         !await SharedStorage.exists(message.localPath!)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('The local file is no longer available.')),
+          const SnackBar(
+            content: Text('The local file is no longer available.'),
+          ),
         );
       }
       return;
@@ -210,9 +246,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
       }
     }
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('File requests sent.')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('File requests sent.')));
     }
   }
 
@@ -411,7 +446,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 );
               }
             : null,
-        onForward: message.messageType == MessageType.file &&
+        onForward:
+            message.messageType == MessageType.file &&
                 (message.status == TransferStatus.delivered ||
                     message.status == TransferStatus.received)
             ? () {
@@ -465,7 +501,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
         builder: (_) => ChatInfoScreen(
           contactName: widget.contactName,
           contactInitials: widget.contactInitials,
-          isNearby: ConversationStore.devices
+          isNearby:
+              ConversationStore.devices
                   .where((d) => d.id == _conversationId)
                   .firstOrNull
                   ?.isAvailable ??
@@ -485,7 +522,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final mutedColor = AppColors.graphite == colorScheme.onSurface
         ? AppColors.graphite.withValues(alpha: 0.75)
         : AppColors.platinum.withValues(alpha: 0.75);
-    final connected = ConversationStore.devices
+    final connected =
+        ConversationStore.devices
             .where((d) => d.id == _conversationId)
             .firstOrNull
             ?.isAvailable ??
@@ -500,7 +538,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
               name: widget.contactName,
               initials: widget.contactInitials,
               isNearby: connected,
-              checking: ConversationStore.availabilityFor(_conversationId) ==
+              checking:
+                  ConversationStore.availabilityFor(_conversationId) ==
                   PeerAvailability.checking,
               mutedColor: mutedColor,
               onOpenInfo: _openChatInfo,
@@ -686,11 +725,7 @@ class _MessageMenuSheet extends StatelessWidget {
               borderRadius: BorderRadius.circular(4),
             ),
           ),
-          _MenuAction(
-            icon: Icons.reply,
-            label: 'Reply',
-            onTap: onReply,
-          ),
+          _MenuAction(icon: Icons.reply, label: 'Reply', onTap: onReply),
           if (onCopy != null)
             _MenuAction(icon: Icons.copy, label: 'Copy text', onTap: onCopy!),
           if (onForward != null)
@@ -818,7 +853,10 @@ class _ComposerState extends State<_Composer> {
                     focusNode: widget.focusNode,
                     maxLines: null,
                     textInputAction: TextInputAction.newline,
-                    style: TextStyle(fontSize: 15, color: colorScheme.onSurface),
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: colorScheme.onSurface,
+                    ),
                     decoration: const InputDecoration(
                       border: InputBorder.none,
                       isDense: true,
@@ -966,8 +1004,8 @@ class _ChatHeader extends StatelessWidget {
                       checking
                           ? 'Checking…'
                           : isNearby
-                              ? 'Connected · Same network'
-                              : 'Disconnected',
+                          ? 'Connected · Same network'
+                          : 'Disconnected',
                       style: TextStyle(fontSize: 11, color: mutedColor),
                     ),
                   ],
@@ -1167,8 +1205,9 @@ class _TextBubble extends StatelessWidget {
     final bubbleColor = isOut
         ? colorScheme.primaryContainer
         : colorScheme.surfaceContainerHighest;
-    final onBubble =
-        isOut ? colorScheme.onPrimaryContainer : colorScheme.onSurface;
+    final onBubble = isOut
+        ? colorScheme.onPrimaryContainer
+        : colorScheme.onSurface;
 
     return Align(
       alignment: isOut ? Alignment.centerRight : Alignment.centerLeft,
@@ -1179,10 +1218,12 @@ class _TextBubble extends StatelessWidget {
           decoration: BoxDecoration(
             color: bubbleColor,
             borderRadius: BorderRadius.only(
-              topLeft:
-                  isOut ? const Radius.circular(16) : const Radius.circular(4),
-              topRight:
-                  isOut ? const Radius.circular(4) : const Radius.circular(16),
+              topLeft: isOut
+                  ? const Radius.circular(16)
+                  : const Radius.circular(4),
+              topRight: isOut
+                  ? const Radius.circular(4)
+                  : const Radius.circular(16),
               bottomLeft: const Radius.circular(16),
               bottomRight: const Radius.circular(16),
             ),
@@ -1272,11 +1313,23 @@ class _DeliveryTick extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     switch (status) {
       case DeliveryStatus.sending:
-        return Icon(Icons.access_time, size: 13, color: colorScheme.onSurface.withValues(alpha: 0.5));
+        return Icon(
+          Icons.access_time,
+          size: 13,
+          color: colorScheme.onSurface.withValues(alpha: 0.5),
+        );
       case DeliveryStatus.sent:
-        return Icon(Icons.done, size: 13, color: colorScheme.onSurface.withValues(alpha: 0.5));
+        return Icon(
+          Icons.done,
+          size: 13,
+          color: colorScheme.onSurface.withValues(alpha: 0.5),
+        );
       case DeliveryStatus.delivered:
-        return Icon(Icons.done_all, size: 13, color: colorScheme.onSurface.withValues(alpha: 0.6));
+        return Icon(
+          Icons.done_all,
+          size: 13,
+          color: colorScheme.onSurface.withValues(alpha: 0.6),
+        );
       case DeliveryStatus.read:
         return Icon(Icons.done_all, size: 13, color: colorScheme.primary);
       case DeliveryStatus.failed:
@@ -1305,7 +1358,9 @@ class _FileBubble extends StatelessWidget {
       case TransferStatus.readyToReceive:
         return 'Ready to receive';
       case TransferStatus.received:
-        return message.elapsedMilliseconds > 0 ? 'Received · ${(message.elapsedMilliseconds / 1000).toStringAsFixed(1)} s · ${(message.averageBytesPerSec / 1000000).toStringAsFixed(1)} MB/s average' : 'Received';
+        return message.elapsedMilliseconds > 0
+            ? 'Received · ${(message.elapsedMilliseconds / 1000).toStringAsFixed(1)} s · ${(message.averageBytesPerSec / 1000000).toStringAsFixed(1)} MB/s average'
+            : 'Received';
       case TransferStatus.sending:
         final pct = (message.progress * 100).toStringAsFixed(0);
         final speed = message.speedBytesPerSec;
@@ -1314,12 +1369,18 @@ class _FileBubble extends StatelessWidget {
             : '';
         final eta = message.etaSeconds;
         final etaStr = eta != null && eta > 0 ? ' · ${_etaLabel(eta)}' : '';
-        final detail = message.totalBytes > 0 ? ' · ${(message.transferredBytes / 1000000).toStringAsFixed(1)}/${(message.totalBytes / 1000000).toStringAsFixed(1)} MB · ${((message.totalBytes - message.transferredBytes) / 1000000).toStringAsFixed(1)} MB left · ${(message.averageBytesPerSec / 1000000).toStringAsFixed(1)} MB/s avg' : '';
+        final detail = message.totalBytes > 0
+            ? ' · ${(message.transferredBytes / 1000000).toStringAsFixed(1)}/${(message.totalBytes / 1000000).toStringAsFixed(1)} MB · ${((message.totalBytes - message.transferredBytes) / 1000000).toStringAsFixed(1)} MB left · ${(message.averageBytesPerSec / 1000000).toStringAsFixed(1)} MB/s avg'
+            : '';
         return '${message.isOutgoing ? 'Sending' : 'Receiving'} $pct%$speedStr$etaStr$detail';
       case TransferStatus.delivered:
-        return message.elapsedMilliseconds > 0 ? 'Delivered · ${(message.elapsedMilliseconds / 1000).toStringAsFixed(1)} s · ${(message.averageBytesPerSec / 1000000).toStringAsFixed(1)} MB/s average' : 'Delivered';
+        return message.elapsedMilliseconds > 0
+            ? 'Delivered · ${(message.elapsedMilliseconds / 1000).toStringAsFixed(1)} s · ${(message.averageBytesPerSec / 1000000).toStringAsFixed(1)} MB/s average'
+            : 'Delivered';
       case TransferStatus.failed:
-        return message.isOutgoing ? 'Failed · Retry available' : 'Transfer failed';
+        return message.isOutgoing
+            ? 'Failed · Retry available'
+            : 'Transfer failed';
       case TransferStatus.interrupted:
         return 'Interrupted';
     }
@@ -1337,8 +1398,9 @@ class _FileBubble extends StatelessWidget {
     final bubbleColor = isOut
         ? colorScheme.primaryContainer
         : colorScheme.surfaceContainerHighest;
-    final onBubble =
-        isOut ? colorScheme.onPrimaryContainer : colorScheme.onSurface;
+    final onBubble = isOut
+        ? colorScheme.onPrimaryContainer
+        : colorScheme.onSurface;
     final ext = message.fileExt.toLowerCase();
 
     return GestureDetector(
@@ -1350,10 +1412,12 @@ class _FileBubble extends StatelessWidget {
           decoration: BoxDecoration(
             color: bubbleColor,
             borderRadius: BorderRadius.only(
-              topLeft:
-                  isOut ? const Radius.circular(16) : const Radius.circular(4),
-              topRight:
-                  isOut ? const Radius.circular(4) : const Radius.circular(16),
+              topLeft: isOut
+                  ? const Radius.circular(16)
+                  : const Radius.circular(4),
+              topRight: isOut
+                  ? const Radius.circular(4)
+                  : const Radius.circular(16),
               bottomLeft: const Radius.circular(16),
               bottomRight: const Radius.circular(16),
             ),
@@ -1388,11 +1452,7 @@ class _FileBubble extends StatelessWidget {
                 const SizedBox(height: 6),
                 Text(
                   message.textContent!,
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: onBubble,
-                    height: 1.4,
-                  ),
+                  style: TextStyle(fontSize: 14, color: onBubble, height: 1.4),
                 ),
               ],
 
@@ -1525,7 +1585,12 @@ class _MediaPreviewState extends State<_MediaPreview> {
       widget.message.localPath,
       widget.message.fileExt,
     );
-    if (mounted) setState(() { _thumbPath = path; _loading = false; });
+    if (mounted) {
+      setState(() {
+        _thumbPath = path;
+        _loading = false;
+      });
+    }
   }
 
   @override
@@ -1725,13 +1790,12 @@ class _AttachmentSheet extends StatelessWidget {
               crossAxisCount: 3,
               mainAxisSpacing: 20,
               crossAxisSpacing: 10,
-              childAspectRatio: 0.9 /
+              childAspectRatio:
+                  0.9 /
                   MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0),
               padding: const EdgeInsets.symmetric(vertical: 12),
               children: categories.map((cat) {
-                final bg = cat.$3
-                    ? colorScheme.secondary
-                    : colorScheme.primary;
+                final bg = cat.$3 ? colorScheme.secondary : colorScheme.primary;
                 final fg = cat.$3
                     ? colorScheme.onSecondary
                     : colorScheme.onPrimary;

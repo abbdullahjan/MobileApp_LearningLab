@@ -15,19 +15,27 @@ class DatabaseService {
   static Future<DatabaseService> open({String? databasePath}) async {
     final db = await openDatabase(
       databasePath ?? path.join(await getDatabasesPath(), 'synq.db'),
-      version: 2,
+      version: 3,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, version) async {
         await _createV1(db);
         await _migrateV1toV2(db);
+        await _migrateV2toV3(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _migrateV1toV2(db);
+        if (oldVersion < 3) await _migrateV2toV3(db);
       },
     );
     final service = DatabaseService(db);
     await service._initialize();
     return service;
+  }
+
+  static Future<void> _migrateV2toV3(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS contact_trust (device_id TEXT PRIMARY KEY, is_trusted INTEGER NOT NULL DEFAULT 0, prompted INTEGER NOT NULL DEFAULT 0)',
+    );
   }
 
   static Future<void> _createV1(Database db) async {
@@ -72,24 +80,16 @@ class DatabaseService {
       );
     }
     if (!cols.contains('text_content')) {
-      await db.execute(
-        'ALTER TABLE messages ADD COLUMN text_content TEXT',
-      );
+      await db.execute('ALTER TABLE messages ADD COLUMN text_content TEXT');
     }
     if (!cols.contains('caption')) {
-      await db.execute(
-        'ALTER TABLE messages ADD COLUMN caption TEXT',
-      );
+      await db.execute('ALTER TABLE messages ADD COLUMN caption TEXT');
     }
     if (!cols.contains('reply_to_id')) {
-      await db.execute(
-        'ALTER TABLE messages ADD COLUMN reply_to_id TEXT',
-      );
+      await db.execute('ALTER TABLE messages ADD COLUMN reply_to_id TEXT');
     }
     if (!cols.contains('reply_to_preview')) {
-      await db.execute(
-        'ALTER TABLE messages ADD COLUMN reply_to_preview TEXT',
-      );
+      await db.execute('ALTER TABLE messages ADD COLUMN reply_to_preview TEXT');
     }
     if (!cols.contains('delivery_status')) {
       await db.execute(
@@ -97,14 +97,10 @@ class DatabaseService {
       );
     }
     if (!cols.contains('file_hash')) {
-      await db.execute(
-        'ALTER TABLE messages ADD COLUMN file_hash TEXT',
-      );
+      await db.execute('ALTER TABLE messages ADD COLUMN file_hash TEXT');
     }
     if (!cols.contains('thumbnail_path')) {
-      await db.execute(
-        'ALTER TABLE messages ADD COLUMN thumbnail_path TEXT',
-      );
+      await db.execute('ALTER TABLE messages ADD COLUMN thumbnail_path TEXT');
     }
 
     // Rooms table (Phase 6).
@@ -288,17 +284,13 @@ class DatabaseService {
       database.query('rooms', orderBy: 'created_at ASC');
 
   Future<void> saveRoom(Room room) async {
-    await database.insert(
-      'rooms',
-      {
-        'id': room.id,
-        'name': room.name,
-        'owner_id': room.ownerId,
-        'member_ids': room.memberIds.join(','),
-        'created_at': room.createdAt.toUtc().toIso8601String(),
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await database.insert('rooms', {
+      'id': room.id,
+      'name': room.name,
+      'owner_id': room.ownerId,
+      'member_ids': room.memberIds.join(','),
+      'created_at': room.createdAt.toUtc().toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<void> deleteRoom(String roomId) async {

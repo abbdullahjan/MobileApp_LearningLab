@@ -361,36 +361,42 @@ class LanService {
     } catch (_) {}
   }
 
-  void _registerPeer(String id, String name, InternetAddress address, int port, {_Peer? old}) {
-      old ??= _peers[id];
-      _peers[id] = _Peer(address, port, DateTime.now());
-      if (old == null ||
-          old.address != address ||
-          old.port != port ||
-          !ConversationStore.devices.any(
-            (d) => d.id == id && d.name == name && d.isAvailable,
-          )) {
-        final device = NearbyDevice(
-          id: id,
-          name: name,
-          initials: name[0].toUpperCase(),
-          deviceType: 'SYNQ device',
-          isAvailable: true,
-        );
-        final index = ConversationStore.devices.indexWhere((d) => d.id == id);
-        if (index < 0) {
-          ConversationStore.devices.add(device);
-        } else {
-          ConversationStore.devices[index] = device;
-        }
-        DatabaseService.instance?.saveDevice(
-          id: id,
-          name: name,
-          initials: device.initials,
-          deviceType: device.deviceType,
-        );
-        _setAvailability(id, PeerAvailability.connected);
+  void _registerPeer(
+    String id,
+    String name,
+    InternetAddress address,
+    int port, {
+    _Peer? old,
+  }) {
+    old ??= _peers[id];
+    _peers[id] = _Peer(address, port, DateTime.now());
+    if (old == null ||
+        old.address != address ||
+        old.port != port ||
+        !ConversationStore.devices.any(
+          (d) => d.id == id && d.name == name && d.isAvailable,
+        )) {
+      final device = NearbyDevice(
+        id: id,
+        name: name,
+        initials: name[0].toUpperCase(),
+        deviceType: 'SYNQ device',
+        isAvailable: true,
+      );
+      final index = ConversationStore.devices.indexWhere((d) => d.id == id);
+      if (index < 0) {
+        ConversationStore.devices.add(device);
+      } else {
+        ConversationStore.devices[index] = device;
       }
+      DatabaseService.instance?.saveDevice(
+        id: id,
+        name: name,
+        initials: device.initials,
+        deviceType: device.deviceType,
+      );
+      _setAvailability(id, PeerAvailability.connected);
+    }
   }
 
   void _setAvailability(String id, PeerAvailability state) {
@@ -479,8 +485,9 @@ class LanService {
     String? replyToId,
     String? replyToPreview,
   }) async {
-    final device =
-        ConversationStore.devices.where((d) => d.id == recipientId).firstOrNull;
+    final device = ConversationStore.devices
+        .where((d) => d.id == recipientId)
+        .firstOrNull;
     final name = fileName ?? p.basename(filePath);
     final source = await SharedStorage.openRead(filePath);
     final size = source.size ?? 0;
@@ -525,7 +532,10 @@ class LanService {
   }
 
   void cancel(String messageId) {
-    if (_parallel.values.any((session) => session.incoming.message.id == messageId && session.finalizing)) {
+    if (_parallel.values.any(
+      (session) =>
+          session.incoming.message.id == messageId && session.finalizing,
+    )) {
       unawaited(SharedStorage.cancelCopy(messageId));
     }
     if (_clients.containsKey(messageId)) _cancelledOutgoing.add(messageId);
@@ -562,7 +572,9 @@ class LanService {
       }
       if (message.localPath == null ||
           !await SharedStorage.exists(message.localPath!)) {
-        throw StateError('The local file is unavailable. Choose the file again.');
+        throw StateError(
+          'The local file is unavailable. Choose the file again.',
+        );
       }
       source = await SharedStorage.openRead(message.localPath!);
       final file = File(source.path);
@@ -590,8 +602,7 @@ class LanService {
       );
       offer.contentLength = offerBytes.length;
       offer.add(offerBytes);
-      final offerResp =
-          await offer.close().timeout(const Duration(minutes: 2));
+      final offerResp = await offer.close().timeout(const Duration(minutes: 2));
       final offerBody = await utf8.decoder.bind(offerResp).join();
       if (offerResp.statusCode != 200) {
         throw StateError(
@@ -614,31 +625,60 @@ class LanService {
         var lastBytes = 0;
         var lastElapsed = 0;
         var smoothSpeed = 0.0;
-        final stats = await _sendParallel(client, base, token, file, length, message.id,
+        final stats = await _sendParallel(
+          client,
+          base,
+          token,
+          file,
+          length,
+          message.id,
           (bytes, elapsed) {
             final period = elapsed - lastElapsed;
-            final instant = period > 0 ? max(0, bytes - lastBytes) * 1000 / period : 0.0;
-            smoothSpeed = smoothSpeed == 0 ? instant : .3 * instant + .7 * smoothSpeed;
+            final instant = period > 0
+                ? max(0, bytes - lastBytes) * 1000 / period
+                : 0.0;
+            smoothSpeed = smoothSpeed == 0
+                ? instant
+                : .3 * instant + .7 * smoothSpeed;
             lastBytes = bytes;
             lastElapsed = elapsed;
             final persist = elapsed - lastPersist >= 1500;
             if (persist) lastPersist = elapsed;
-            current = current.copyWith(progress: bytes / length, transferredBytes: bytes,
-              totalBytes: length, elapsedMilliseconds: elapsed,
+            current = current.copyWith(
+              progress: bytes / length,
+              transferredBytes: bytes,
+              totalBytes: length,
+              elapsedMilliseconds: elapsed,
               averageBytesPerSec: elapsed > 0 ? bytes * 1000 / elapsed : 0,
               speedBytesPerSec: smoothSpeed,
-              etaSeconds: bytes > 0 ? ((length - bytes) * elapsed / bytes / 1000).round() : null);
-            ConversationStore.reportProgress(recipientId, current, persist: persist);
-          });
-        current = current.copyWith(status: TransferStatus.delivered, progress: 1,
-          speedBytesPerSec: 0, averageBytesPerSec: stats > 0 ? length * 1000 / stats : 0,
-          transferredBytes: length, totalBytes: length, elapsedMilliseconds: stats,
-          deliveryStatus: DeliveryStatus.delivered);
+              etaSeconds: bytes > 0
+                  ? ((length - bytes) * elapsed / bytes / 1000).round()
+                  : null,
+            );
+            ConversationStore.reportProgress(
+              recipientId,
+              current,
+              persist: persist,
+            );
+          },
+        );
+        current = current.copyWith(
+          status: TransferStatus.delivered,
+          progress: 1,
+          speedBytesPerSec: 0,
+          averageBytesPerSec: stats > 0 ? length * 1000 / stats : 0,
+          transferredBytes: length,
+          totalBytes: length,
+          elapsedMilliseconds: stats,
+          deliveryStatus: DeliveryStatus.delivered,
+        );
         return;
       }
 
       // Existing single-stream upload for older peers and small files.
-      debugPrint('SYNQ profile sender: protocol=legacy bytes=$length readBuffer=$transferBufferBytes');
+      debugPrint(
+        'SYNQ profile sender: protocol=legacy bytes=$length readBuffer=$transferBufferBytes',
+      );
       final upload = await client.postUrl(
         base.replace(path: '/upload', queryParameters: {'token': token}),
       );
@@ -653,10 +693,16 @@ class LanService {
       var smoothedSpeed = 0.0;
       var minChunk = transferBufferBytes;
       var maxChunk = 0;
-      debugPrint('SYNQ transfer: sender read buffer $transferBufferBytes bytes');
+      debugPrint(
+        'SYNQ transfer: sender read buffer $transferBufferBytes bytes',
+      );
 
       await upload.addStream(
-        TransferBuffer.read(file, length, bufferBytes: transferBufferBytes).map((chunk) {
+        TransferBuffer.read(
+          file,
+          length,
+          bufferBytes: transferBufferBytes,
+        ).map((chunk) {
           if (chunk.length < minChunk) minChunk = chunk.length;
           if (chunk.length > maxChunk) maxChunk = chunk.length;
           sent += chunk.length;
@@ -665,10 +711,10 @@ class LanService {
           if (elapsed - lastUiMs >= 100) {
             lastUiMs = elapsed;
             final windowMs = elapsed - windowStart;
-            final speedBps = windowMs > 0
-                ? speedWindow * 1000 / windowMs
-                : 0.0;
-            smoothedSpeed = smoothedSpeed == 0 ? speedBps : .3 * speedBps + .7 * smoothedSpeed;
+            final speedBps = windowMs > 0 ? speedWindow * 1000 / windowMs : 0.0;
+            smoothedSpeed = smoothedSpeed == 0
+                ? speedBps
+                : .3 * speedBps + .7 * smoothedSpeed;
             speedWindow = 0;
             windowStart = elapsed;
 
@@ -708,9 +754,7 @@ class LanService {
         );
       }
       final totalMs = watch.elapsedMilliseconds;
-      final avgMBs = totalMs > 0
-          ? (length / 1048576) / (totalMs / 1000)
-          : 0.0;
+      final avgMBs = totalMs > 0 ? (length / 1048576) / (totalMs / 1000) : 0.0;
       debugPrint(
         'SYNQ transfer: sender $length bytes, payload $payloadMs ms, receipt ${totalMs - payloadMs} ms, chunks $minChunk..$maxChunk bytes, ${avgMBs.toStringAsFixed(2)} MiB/s avg',
       );
@@ -752,8 +796,9 @@ class LanService {
     String? replyToId,
     String? replyToPreview,
   }) async {
-    final device =
-        ConversationStore.devices.where((d) => d.id == recipientId).firstOrNull;
+    final device = ConversationStore.devices
+        .where((d) => d.id == recipientId)
+        .firstOrNull;
     final now = DateTime.now();
     final message = Message(
       id: _token(),
@@ -891,7 +936,15 @@ class LanService {
       final data = jsonDecode(respBody) as Map<String, dynamic>;
       final name = data['name'], id = data['deviceId'];
       final address = InternetAddress.tryParse(ipAddress);
-      if (name is! String || name.trim().isEmpty || name.length > 100 || id is! String || id.isEmpty || id.length > 128 || address == null) return null;
+      if (name is! String ||
+          name.trim().isEmpty ||
+          name.length > 100 ||
+          id is! String ||
+          id.isEmpty ||
+          id.length > 128 ||
+          address == null) {
+        return null;
+      }
       _registerPeer(id, name, address, port);
       return name;
     } catch (_) {
@@ -942,9 +995,9 @@ class LanService {
       request.response.statusCode = 400;
       return;
     }
-    final data =
-        jsonDecode(await utf8.decoder.bind(request).join())
-            as Map<String, dynamic>;
+    final data = jsonDecode(
+      await utf8.decoder.bind(request).join(),
+    ) as Map<String, dynamic>;
     final sender = data['sender'];
     final id = data['id'];
     final name = data['name'];
@@ -963,8 +1016,9 @@ class LanService {
       request.response.statusCode = 400;
       return;
     }
-    final device =
-        ConversationStore.devices.where((d) => d.id == sender).firstOrNull;
+    final device = ConversationStore.devices
+        .where((d) => d.id == sender)
+        .firstOrNull;
     if (device == null ||
         _offers.containsKey(id) ||
         _offers.length + _incoming.length + _parallel.length >= 32) {
@@ -1040,6 +1094,9 @@ class LanService {
       );
     } else {
       await ConversationStore.updateMessage(sender, message);
+    }
+    if (ConversationStore.isTrusted(sender) && !decision.isCompleted) {
+      decision.complete(true);
     }
     final accepted = await decision.future.timeout(
       const Duration(seconds: 110),
@@ -1143,14 +1200,18 @@ class LanService {
           if (elapsed - lastUiMs >= 100) {
             lastUiMs = elapsed;
             final windowMs = elapsed - windowStart;
-            final speedBps =
-                windowMs > 0 ? speedWindow * 1000.0 / windowMs : 0.0;
-            smoothedSpeed = smoothedSpeed == 0 ? speedBps : .3 * speedBps + .7 * smoothedSpeed;
+            final speedBps = windowMs > 0
+                ? speedWindow * 1000.0 / windowMs
+                : 0.0;
+            smoothedSpeed = smoothedSpeed == 0
+                ? speedBps
+                : .3 * speedBps + .7 * smoothedSpeed;
             speedWindow = 0;
             windowStart = elapsed;
             final remaining = incoming.size - count;
-            final etaSec =
-                smoothedSpeed > 0 ? (remaining / smoothedSpeed).round() : null;
+            final etaSec = smoothedSpeed > 0
+                ? (remaining / smoothedSpeed).round()
+                : null;
             final persist = elapsed - lastDbMs >= 1500;
             if (persist) lastDbMs = elapsed;
             current = current.copyWith(
@@ -1195,7 +1256,9 @@ class LanService {
         progress: 1,
         localPath: localPath,
         speedBytesPerSec: 0,
-        averageBytesPerSec: watch.elapsedMilliseconds > 0 ? count * 1000 / watch.elapsedMilliseconds : 0,
+        averageBytesPerSec: watch.elapsedMilliseconds > 0
+            ? count * 1000 / watch.elapsedMilliseconds
+            : 0,
         transferredBytes: count,
         totalBytes: incoming.size,
         elapsedMilliseconds: watch.elapsedMilliseconds,
@@ -1230,8 +1293,7 @@ class LanService {
       if (fileDirectory != null && await fileDirectory.exists()) {
         await fileDirectory.delete();
       }
-      _failureReasons[incoming.message.id] =
-          'Could not save the file. Check storage and permissions, then ask the sender to retry.';
+      _failureReasons[incoming.message.id] = 'Could not save the file. Check storage and permissions, then ask the sender to retry.';
       await ConversationStore.updateMessage(
         incoming.sender,
         current.copyWith(status: TransferStatus.failed),
@@ -1250,9 +1312,9 @@ class LanService {
       request.response.statusCode = 400;
       return;
     }
-    final data =
-        jsonDecode(await utf8.decoder.bind(request).join())
-            as Map<String, dynamic>;
+    final data = jsonDecode(
+      await utf8.decoder.bind(request).join(),
+    ) as Map<String, dynamic>;
     final sender = data['sender'];
     final id = data['id'];
     final text = data['text'];
@@ -1266,8 +1328,9 @@ class LanService {
       request.response.statusCode = 400;
       return;
     }
-    final device =
-        ConversationStore.devices.where((d) => d.id == sender).firstOrNull;
+    final device = ConversationStore.devices
+        .where((d) => d.id == sender)
+        .firstOrNull;
     if (device == null) {
       request.response.statusCode = 403;
       return;
@@ -1311,9 +1374,9 @@ class LanService {
       request.response.statusCode = 400;
       return;
     }
-    final data =
-        jsonDecode(await utf8.decoder.bind(request).join())
-            as Map<String, dynamic>;
+    final data = jsonDecode(
+      await utf8.decoder.bind(request).join(),
+    ) as Map<String, dynamic>;
     final messageId = data['messageId'];
     final status = data['status'];
     if (messageId is! String || status is! String) {
@@ -1362,9 +1425,9 @@ class LanService {
       request.response.statusCode = 400;
       return;
     }
-    final data =
-        jsonDecode(await utf8.decoder.bind(request).join())
-            as Map<String, dynamic>;
+    final data = jsonDecode(
+      await utf8.decoder.bind(request).join(),
+    ) as Map<String, dynamic>;
     final token = data['token'];
     final requesterId = data['requesterId'];
     final requesterName = data['requesterName'];
@@ -1389,21 +1452,23 @@ class LanService {
     await db.saveDevice(
       id: requesterId,
       name: requesterName,
-      initials: requesterName.isNotEmpty
-          ? requesterName[0].toUpperCase()
-          : '?',
+      initials: requesterName.isNotEmpty ? requesterName[0].toUpperCase() : '?',
       deviceType: 'SYNQ device',
     );
     final remote = request.connectionInfo?.remoteAddress;
-    if (remote != null && requesterPort is int && requesterPort > 0 && requesterPort <= 65535 && requesterName.trim().isNotEmpty && requesterName.length <= 100 && requesterId.isNotEmpty && requesterId.length <= 128) {
+    if (remote != null &&
+        requesterPort is int &&
+        requesterPort > 0 &&
+        requesterPort <= 65535 &&
+        requesterName.trim().isNotEmpty &&
+        requesterName.length <= 100 &&
+        requesterId.isNotEmpty &&
+        requesterId.length <= 128) {
       _registerPeer(requesterId, requesterName, remote, requesterPort);
     }
     request.response.headers.contentType = ContentType.json;
     request.response.write(
-      jsonEncode({
-        'name': UserProfile.displayName,
-        'deviceId': _deviceId,
-      }),
+      jsonEncode({'name': UserProfile.displayName, 'deviceId': _deviceId}),
     );
   }
 
@@ -1437,9 +1502,3 @@ class _Incoming {
   final int size;
   final String address;
 }
-
-
-
-
-
-
